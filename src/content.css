@@ -7,12 +7,19 @@
   margin-block: calc(min(.68em, 14px) - var(--sb2api-gap, 0px)) min(1.12em, 24px);
   padding: 0;
   border: 0 solid transparent;
-  box-shadow: -2px 0 #42ad9866;
+  box-shadow: none;
+  list-style: none;
   font: inherit;
   color: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   unicode-bidi: isolate;
+}
+
+.sb2api-translation::before,
+.sb2api-translation::after,
+.sb2api-translation::marker {
+  content: none !important;
 }
 
 .sb2api-display-hidden {
