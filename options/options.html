@@ -32,6 +32,7 @@
         <h2>模型连接</h2>
         <p class="intro">使用兼容 OpenAI 的模型服务。密钥保存在本机，翻译请求只发往你填写的地址。</p>
         <label>服务地址 <small>Base URL</small><input name="baseUrl" type="url" required placeholder="https://your-model-service.example.com"></label>
+        <p class="hint">公网和局域网模型服务都需要 HTTPS。本机开发可使用 HTTP，例如 http://localhost:8000、http://127.0.0.1:8000 或 http://[::1]:8000。</p>
         <label>API Key<input name="apiKey" type="password" required autocomplete="off" placeholder="输入服务商提供的密钥"></label>
         <div class="two-columns">
           <label>模型名<input name="model" required placeholder="gpt-4o-mini"></label>
