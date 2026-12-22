@@ -50,6 +50,12 @@ textarea { min-height: 94px; resize: vertical; }
 .checkbox input:checked { background: #116f62; }
 .checkbox input:checked::after { transform: translateX(15px); }
 @media (forced-colors: active) { .checkbox input { appearance: auto; } .checkbox input::after { display: none; } }
+.consent { margin-top: 20px; padding: 16px; border-radius: 10px; background: #e8f1eb; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.consent label { display: flex; gap: 10px; margin: 0; cursor: pointer; font-weight: 500; }
+.consent input { flex: none; width: 18px; height: 18px; margin: 3px 0; accent-color: #116f62; }
+.consent .hint { margin: 0 auto 0 28px; }
+.consent a { color: #086858; }
+#revoke-consent { font-size: 14px; padding: 4px 8px; text-decoration: underline; }
 .model-actions { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0 0; }
 .model-actions button, #manage-commands { padding: 7px 12px; border: 1px solid #cbd7d2; font-size: 14px; }
 .model-actions button:disabled { opacity: .6; cursor: wait; }

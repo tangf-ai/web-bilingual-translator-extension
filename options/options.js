@@ -1,18 +1,23 @@
-import { defaults, apiAddress, DEFAULT_SYSTEM_PROMPT, normalizePreload } from '../src/settings.js';
+import { defaults, apiAddress, serviceSource, DEFAULT_SYSTEM_PROMPT, normalizePreload } from '../src/settings.js';
 
 const form = document.querySelector('#settings-form');
 const status = document.querySelector('#status');
 const shortcutHint = document.querySelector('#shortcut-hint');
 const shortcutKeys = ['translatePage', 'toggleDisplayMode'];
 const modifierKeys = ['CONTROL', 'META', 'ALT', 'SHIFT'];
-const textFields = ['baseUrl', 'apiKey', 'model', 'sourceLanguage', 'targetLanguage', 'systemPrompt', 'translationStyle', 'glossary', 'excludeSelectors'];
+const textFields = ['baseUrl', 'model', 'sourceLanguage', 'targetLanguage', 'systemPrompt', 'translationStyle', 'glossary', 'excludeSelectors'];
 const modelStatus = document.querySelector('#model-test-status');
 const modelList = document.querySelector('#model-list');
 const modelButtons = [...document.querySelectorAll('.model-actions button')];
+const consentCheckbox = form.elements.consentGiven;
+const revokeConsentButton = document.querySelector('#revoke-consent');
+const apiKeyHint = document.querySelector('#api-key-storage-hint');
+let confirmedSource = '';
 let shortcutState = cloneShortcuts(defaults.shortcuts);
 let recordingKey = null;
 let shortcutDraftChanged = false;
 let formRevision = 0;
+let savedKeySource = '';
 
 const sectionLinks = [...document.querySelectorAll('nav a')];
 const sections = sectionLinks.map(link => document.querySelector(link.hash));
@@ -29,7 +34,7 @@ window.addEventListener('scroll', updateNavigation, { passive: true });
 window.addEventListener('resize', updateNavigation);
 updateNavigation();
 
-void loadSettings();
+loadSettings().catch(() => setStatus('读取设置失败，请重新加载扩展', 'error'));
 void showCommandBindings();
 window.addEventListener('focus', showCommandBindings);
 document.querySelector('#manage-commands').addEventListener('click', () => {
@@ -47,11 +52,27 @@ async function showCommandBindings() {
   }
 }
 
+async function send(message) {
+  const result = await chrome.runtime.sendMessage(message);
+  if (!result?.ok) throw new Error(result?.error || '操作失败，请重新加载扩展');
+  return result;
+}
+
+function updateKeyHint() {
+  apiKeyHint.textContent = savedKeySource && savedKeySource === serviceSource(form.elements.baseUrl.value)
+    ? '当前地址已保存会话密钥，留空沿用。重启浏览器或重载扩展后请重新输入。'
+    : '请为当前地址输入密钥。仅保存在本次会话中，重启浏览器或重载扩展后需重新输入。';
+}
+
 async function loadSettings() {
-  const settings = await chrome.storage.local.get(defaults);
-  textFields.forEach(field => {
-    if (form.elements[field]) form.elements[field].value = settings[field] ?? defaults[field] ?? '';
-  });
+  const { settings, hasKey } = await send({ type: 'GET_SETTINGS' });
+  for (const field of textFields) form.elements[field].value = settings[field] ?? defaults[field];
+  form.elements.apiKey.value = '';
+  const source = serviceSource(settings.baseUrl);
+  savedKeySource = hasKey ? source : '';
+  updateKeyHint();
+  confirmedSource = '';
+  consentCheckbox.checked = !!source && settings.consentGiven === true && settings.consentBaseUrl === source;
   form.elements.preserveFormatting.checked = settings.preserveFormatting !== false;
   form.elements.autoTranslateOnScroll.checked = settings.autoTranslateOnScroll === true;
   form.elements.preloadViewports.value = normalizePreload(settings.preloadViewports);
@@ -71,10 +92,17 @@ form.addEventListener('submit', async event => {
   clearStatus();
   const revision = formRevision;
   try {
-    const values = readFormValues();
-    validateSettings(values);
-    await chrome.storage.local.set(values);
+    const settings = readFormValues();
+    validateSettings(settings);
+    const source = serviceSource(settings.baseUrl);
+    const apiKey = form.elements.apiKey.value.trim();
+    await send({ type: 'SAVE_SETTINGS', settings, apiKey, confirmed: confirmedSource === source });
+    if (apiKey === form.elements.apiKey.value.trim()) form.elements.apiKey.value = '';
+    if (apiKey) savedKeySource = source;
+    else if (savedKeySource !== source) savedKeySource = '';
+    updateKeyHint();
     if (revision !== formRevision) return;
+    confirmedSource = '';
     shortcutDraftChanged = false;
     setStatus('已保存', 'success');
   } catch (error) {
@@ -92,9 +120,62 @@ document.querySelector('#reset').addEventListener('click', async () => {
   clearStatus();
   shortcutDraftChanged = false;
   finishRecording('');
-  await chrome.storage.local.set(cloneSettings(defaults));
-  await loadSettings();
-  setStatus('已恢复默认设置', 'success');
+  try {
+    await send({ type: 'RESET_SETTINGS' });
+    clearModelResults();
+    await loadSettings();
+    setStatus('已恢复默认设置', 'success');
+  } catch {
+    setStatus('恢复失败，请重试', 'error');
+  }
+});
+
+async function revokeConsent() {
+  consentCheckbox.checked = false;
+  confirmedSource = '';
+  clearModelResults();
+  try {
+    await send({ type: 'REVOKE_CONSENT' });
+    setStatus('已撤回同意，停止新请求', 'success');
+  } catch {
+    setStatus('撤回失败，请重试', 'error');
+  }
+}
+
+revokeConsentButton.addEventListener('click', revokeConsent);
+consentCheckbox.addEventListener('change', () => {
+  if (!consentCheckbox.checked) return revokeConsent();
+  confirmedSource = serviceSource(form.elements.baseUrl.value);
+  if (!confirmedSource) {
+    consentCheckbox.checked = false;
+    modelStatus.textContent = '请先填写有效的服务地址';
+    modelStatus.className = 'hint error';
+  }
+});
+
+function clearModelResults() {
+  modelList.replaceChildren(new Option('请先拉取模型列表', ''));
+  modelList.disabled = true;
+  modelStatus.textContent = '';
+}
+
+form.elements.baseUrl.addEventListener('input', () => {
+  // 编辑地址会取消勾选，同时停止已打开网页对旧地址的请求。
+  if (consentCheckbox.checked) void revokeConsent();
+  form.elements.apiKey.value = '';
+  updateKeyHint();
+  clearModelResults();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (confirmedSource) return;
+  if (changes.consentGiven?.newValue === false ||
+      (changes.consentBaseUrl && changes.consentBaseUrl.newValue !== serviceSource(form.elements.baseUrl.value))) {
+    consentCheckbox.checked = false;
+    confirmedSource = '';
+    clearModelResults();
+  }
 });
 
 document.querySelectorAll('.shortcut-recorder').forEach(button => {
@@ -172,7 +253,7 @@ function clearStatus() {
 function readFormValues() {
   return {
     baseUrl: form.elements.baseUrl.value.trim(),
-    apiKey: form.elements.apiKey.value.trim(),
+    consentGiven: consentCheckbox.checked,
     model: form.elements.model.value.trim(),
     sourceLanguage: form.elements.sourceLanguage.value.trim() || defaults.sourceLanguage,
     targetLanguage: form.elements.targetLanguage.value.trim(),
@@ -204,9 +285,11 @@ async function runModelAction(type, connectionOnly = false) {
   modelStatus.className = 'hint';
   try {
     const values = readFormValues();
-    if (!values.baseUrl || !values.apiKey) throw new Error('请填写 Base URL 和 API Key');
-    const response = await chrome.runtime.sendMessage({ type, settings: { baseUrl: values.baseUrl, apiKey: values.apiKey, model: values.model } });
-    if (!response?.ok) throw new Error(response?.error || '请求失败');
+    if (!values.baseUrl) throw new Error('请填写 Base URL');
+    if (!values.consentGiven) throw new Error('请先勾选并保存发送同意');
+    if (form.elements.apiKey.value || confirmedSource) throw new Error('请先保存密钥和发送同意');
+    const response = await send({ type, settings: { baseUrl: values.baseUrl, model: values.model } });
+    if (!consentCheckbox.checked || form.elements.baseUrl.value.trim() !== values.baseUrl) return;
     if (type === 'LIST_MODELS') {
       const models = response.models || [];
       modelList.replaceChildren(new Option(models.length ? '请选择模型' : '未找到模型', ''));
@@ -227,9 +310,7 @@ async function runModelAction(type, connectionOnly = false) {
 }
 
 function validateSettings(values) {
-  if (Object.entries(values).some(([key, value]) => ['baseUrl', 'apiKey', 'model', 'targetLanguage'].includes(key) && !value)) {
-    throw new Error('请填写 Base URL、API Key、模型名和目标语言');
-  }
+  if (!values.targetLanguage) throw new Error('请填写目标语言');
   apiAddress(values.baseUrl);
   if (!['faithful', 'natural', 'concise'].includes(values.translationStyle)) throw new Error('翻译风格无效');
   shortcutKeys.forEach(key => {
@@ -304,8 +385,4 @@ function normalizeShortParagraphs(value) {
 
 function cloneShortcuts(value) {
   return JSON.parse(JSON.stringify(value));
-}
-
-function cloneSettings(value) {
-  return { ...value, shortcuts: cloneShortcuts(value.shortcuts) };
 }

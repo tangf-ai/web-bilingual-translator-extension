@@ -1,4 +1,4 @@
-import { defaults, apiAddress, DEFAULT_SYSTEM_PROMPT, normalizePreload } from './settings.js';
+import { defaults, apiAddress, serviceSource, DEFAULT_SYSTEM_PROMPT, normalizePreload } from './settings.js';
 
 // 仅向内容脚本发送提取、滚动和快捷键配置。
 const contentDefaults = {
@@ -11,28 +11,90 @@ const contentDefaults = {
   shortcuts: defaults.shortcuts
 };
 
-chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+// 只有设置页能保存连接，所有写操作（包括旧版本升级）按顺序执行。
+const optionsUrl = chrome.runtime.getURL('options/options.html');
+let writes = initializeStorage();
+
+async function initializeStorage() {
+  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  const legacy = await chrome.storage.local.get(['apiKey', 'baseUrl']);
+  if (!('apiKey' in legacy)) return;
+  const source = serviceSource(legacy.baseUrl);
+  const { apiKey } = await chrome.storage.session.get('apiKey');
+  if (!apiKey && legacy.apiKey && source) {
+    await chrome.storage.session.set({ apiKey: legacy.apiKey, apiKeyBaseUrl: source });
+  }
+  await chrome.storage.local.remove('apiKey');
+}
+
+function hasConsent(settings) {
+  return settings.consentGiven === true && !!settings.consentBaseUrl &&
+    settings.consentBaseUrl === serviceSource(settings.baseUrl);
+}
+
+async function updateSettings(message) {
+  if (message.type === 'REVOKE_CONSENT') {
+    await chrome.storage.local.set({ consentGiven: false, consentBaseUrl: '' });
+    return;
+  }
+  if (message.type === 'RESET_SETTINGS') {
+    await chrome.storage.local.set(defaults);
+    await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
+    return;
+  }
+  const { settings, apiKey } = message;
+  const { source } = apiAddress(settings.baseUrl);
+  const current = await chrome.storage.local.get(defaults);
+  if (settings.consentGiven && !message.confirmed &&
+      (!hasConsent(current) || current.consentBaseUrl !== source)) {
+    throw new Error('请重新勾选发送同意并保存');
+  }
+  // 两个区域不能原子写入，密钥与同意各自绑定地址，写入中途换址也不会串用。
+  if (apiKey) {
+    await chrome.storage.session.set({ apiKey, apiKeyBaseUrl: source });
+  } else if (source !== serviceSource(current.baseUrl)) {
+    await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
+  }
+  const values = Object.fromEntries(Object.entries(settings).filter(([key]) => Object.hasOwn(defaults, key)));
+  await chrome.storage.local.set({ ...values, consentBaseUrl: settings.consentGiven ? source : '' });
+}
+
+async function readSettings() {
+  await writes;
+  const [settings, session] = await Promise.all([
+    chrome.storage.local.get(defaults), chrome.storage.session.get(['apiKey', 'apiKeyBaseUrl'])
+  ]);
+  const hasKey = !!session.apiKey && session.apiKeyBaseUrl === serviceSource(settings.baseUrl);
+  return { settings, hasKey };
+}
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === 'GET_CONTENT_SETTINGS' && sender.tab) {
-    getContentSettings().then(settings => sendResponse({ ok: true, settings }));
-    return true;
+  const type = message?.type;
+  let operation;
+  if (type === 'GET_CONTENT_SETTINGS' && sender.tab) {
+    operation = getContentSettings().then(settings => ({ settings }));
+  } else if (type === 'TRANSLATE_BATCH' && sender.tab) {
+    operation = translateBatch(message.segments, message.automatic)
+      .then(translations => translations ? { translations } : { cancelled: true });
+  } else if (sender.url?.split('#')[0] === optionsUrl && sender.id === chrome.runtime.id) {
+    if (type === 'GET_SETTINGS') operation = readSettings();
+    if (['SAVE_SETTINGS', 'REVOKE_CONSENT', 'RESET_SETTINGS'].includes(type)) {
+      operation = writes.then(() => updateSettings(message));
+      writes = operation.catch(() => undefined);
+    }
+    if (type === 'LIST_MODELS' || type === 'TEST_TRANSLATION') operation = runModelTest(message);
   }
-  if (message?.type === 'LIST_MODELS' || message?.type === 'TEST_TRANSLATION') {
-    runModelTest(message)
-      .then(result => sendResponse({ ok: true, ...result }))
-      .catch(error => sendResponse({ ok: false, error: error.message }));
-    return true;
-  }
-  if (message?.type !== 'TRANSLATE_BATCH' || !sender.tab) return;
-  translateBatch(message.segments, message.automatic)
-    .then(translations => sendResponse(translations ? { ok: true, translations } : { cancelled: true }))
+  if (!operation) return;
+  operation.then(result => sendResponse({ ok: true, ...result }))
     .catch(error => sendResponse({ ok: false, error: error.message }));
   return true;
 });
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  if (area !== 'local' || !Object.keys(contentDefaults).some(key => changes[key])) return;
+  const relevant = area === 'session' ? changes.apiKey || changes.apiKeyBaseUrl :
+    area === 'local' && [...Object.keys(contentDefaults), 'consentGiven', 'consentBaseUrl', 'baseUrl', 'model'].some(key => changes[key]);
+  if (!relevant) return;
   const settings = await getContentSettings();
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.filter(tab => tab.id && /^https?:\/\//.test(tab.url || '')).map(tab =>
@@ -40,7 +102,9 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
 });
 
 async function getContentSettings() {
-  const values = await chrome.storage.local.get(contentDefaults);
+  const { settings, hasKey } = await readSettings();
+  const values = Object.fromEntries(Object.keys(contentDefaults).map(key => [key, settings[key]]));
+  values.autoTranslateOnScroll = settings.autoTranslateOnScroll === true && hasConsent(settings) && hasKey && !!settings.model;
   values.preloadViewports = normalizePreload(values.preloadViewports);
   return values;
 }
@@ -84,48 +148,19 @@ async function translateBatch(segments, automatic) {
     throw new Error('每批支持 1 至 8 段，每段最多 5000 字符');
   }
   const settings = await chrome.storage.local.get(defaults);
-  // 设置广播到达标签页前，挡住刚关闭开关时排出的下一批。
   if (automatic && settings.autoTranslateOnScroll !== true) return null;
-  const { endpoint, permission } = apiAddress(settings.baseUrl);
-  if (!settings.model || !settings.apiKey) throw new Error('请先在设置中填写模型名和 API Key');
-  if (!await chrome.permissions.contains({ origins: [permission] })) {
-    throw new Error('请重新保存设置并允许访问 自定义大模型 主机');
-  }
-
-  const instructions = buildSystemPrompt(settings);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 28000);
-  let payload;
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${settings.apiKey}`
-      },
-      credentials: 'omit',
-      redirect: 'error',
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: settings.model,
-        stream: false,
-        messages: [
-          { role: 'system', content: instructions },
-          { role: 'user', content: JSON.stringify(segments) }
-        ]
-      })
-    });
-    if (!response.ok) throw new Error(`自定义大模型 返回 HTTP ${response.status}`);
-    payload = await response.json();
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error('请求超过 28 秒，请重试');
-    if (error instanceof TypeError) throw new Error('无法连接 自定义大模型，请检查地址、网络和证书');
-    if (error instanceof SyntaxError) throw new Error('自定义大模型 响应需要为 JSON');
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
-
+  if (!hasConsent(settings)) throw new Error('请在设置页勾选发送同意并保存');
+  if (!settings.model) throw new Error('请在设置页填写模型名并保存');
+  const address = apiAddress(settings.baseUrl);
+  const payload = await fetchModelJson(address, {
+    model: settings.model,
+    stream: false,
+    messages: [
+      { role: 'system', content: buildSystemPrompt(settings) },
+      { role: 'user', content: JSON.stringify(segments) }
+    ]
+  }, automatic, 28000);
+  if (payload === null && automatic) return null;
   let content = payload?.choices?.[0]?.message?.content;
   if (Array.isArray(content)) content = content.map(part => part?.text || '').join('');
   if (typeof content !== 'string') throw new Error('自定义大模型 响应缺少 choices[0].message.content');
@@ -133,35 +168,24 @@ async function translateBatch(segments, automatic) {
 }
 
 async function runModelTest(message) {
-  const settings = await chrome.storage.local.get(defaults);
-  const input = message.settings || {};
-  const baseUrl = String(input.baseUrl ?? settings.baseUrl ?? '').trim();
-  const apiKey = String(input.apiKey ?? settings.apiKey ?? '').trim();
-  const model = String(input.model ?? settings.model ?? '').trim();
-  const { endpoint, modelsEndpoint, permission } = apiAddress(baseUrl);
-  if (!apiKey) throw new Error('请填写 API Key');
-  if (!model && message.type === 'TEST_TRANSLATION') throw new Error('请填写模型名');
-  if (!await chrome.permissions.contains({ origins: [permission] })) {
-    throw new Error('请先保存设置并允许访问自定义大模型主机');
-  }
+  const address = apiAddress(message.settings.baseUrl);
+  const model = message.settings.model;
   if (message.type === 'LIST_MODELS') {
-    const payload = await fetchModelJson(modelsEndpoint, apiKey);
+    const payload = await fetchModelJson(address);
     const models = Array.isArray(payload?.data)
       ? payload.data.map(item => item?.id).filter(id => typeof id === 'string' && id.trim())
       : [];
     if (!Array.isArray(payload?.data)) throw new Error('模型列表响应格式无效');
     return { models };
   }
-  const payload = await fetchModelJson(endpoint, apiKey, {
-    method: 'POST',
-    body: JSON.stringify({
-      model,
-      stream: false,
-      messages: [
-        { role: 'system', content: 'Return only a JSON string array with one item.' },
-        { role: 'user', content: '["这是一个连接测试。"]' }
-      ]
-    })
+  if (!model) throw new Error('请填写模型名');
+  const payload = await fetchModelJson(address, {
+    model,
+    stream: false,
+    messages: [
+      { role: 'system', content: 'Return only a JSON string array with one item.' },
+      { role: 'user', content: JSON.stringify(['这是一个连接测试。']) }
+    ]
   });
   let content = payload?.choices?.[0]?.message?.content;
   if (Array.isArray(content)) content = content.map(part => part?.text || '').join('');
@@ -170,24 +194,42 @@ async function runModelTest(message) {
   return { translations };
 }
 
-async function fetchModelJson(url, apiKey, options = {}) {
+async function fetchModelJson(address, body, automatic = false, timeoutMs = 15000) {
+  if (!await chrome.permissions.contains({ origins: [address.permission] })) {
+    throw new Error('请允许扩展访问模型服务主机');
+  }
+  // 在唯一的网络入口复核已保存的同意和密钥，不能用消息里的参数授权。
+  await writes;
+  const { apiKey, apiKeyBaseUrl } = await chrome.storage.session.get(['apiKey', 'apiKeyBaseUrl']);
+  const current = await chrome.storage.local.get(defaults);
+  if (automatic && current.autoTranslateOnScroll !== true) return null;
+  if (!hasConsent(current) || current.consentBaseUrl !== address.source) {
+    throw new Error('请确认当前服务地址，勾选发送同意并保存');
+  }
+  if (!apiKey || apiKeyBaseUrl !== address.source) throw new Error('请为当前地址重新输入 API Key 并保存');
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
-      method: 'GET',
-      ...options,
-      headers: { ...(options.headers || {}), Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    const response = await fetch(body ? address.endpoint : address.modelsEndpoint, {
+      method: body ? 'POST' : 'GET',
+      body: JSON.stringify(body),
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       credentials: 'omit',
       redirect: 'error',
       signal: controller.signal
     });
     if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`);
+    let payload;
     try {
-      return await response.json();
+      payload = await response.json();
     } catch {
       throw new Error('服务响应不是有效 JSON');
     }
+    // 避免异常网关把认证头回显到模型列表或网页译文。
+    if (apiKey.length >= 8 && JSON.stringify(payload).includes(apiKey)) {
+      throw new Error('服务响应包含认证信息，已停止显示');
+    }
+    return payload;
   } catch (error) {
     if (controller.signal.aborted) throw new Error('请求超时，请重试');
     if (error instanceof TypeError) throw new Error('无法连接模型服务，请检查地址、网络和证书');

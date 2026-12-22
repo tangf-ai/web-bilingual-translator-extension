@@ -30,13 +30,19 @@
     <form id="settings-form">
       <section id="connection">
         <h2>模型连接</h2>
-        <p class="intro">使用兼容 OpenAI 的模型服务。密钥保存在本机，翻译请求只发往你填写的地址。</p>
+        <p class="intro">使用兼容 OpenAI 的服务。可先保存地址、密钥和发送同意，再拉取模型。</p>
         <label>服务地址 <small>Base URL</small><input name="baseUrl" type="url" required placeholder="https://your-model-service.example.com"></label>
-        <p class="hint">公网和局域网模型服务都需要 HTTPS。本机开发可使用 HTTP，例如 http://localhost:8000、http://127.0.0.1:8000 或 http://[::1]:8000。</p>
-        <label>API Key<input name="apiKey" type="password" required autocomplete="off" placeholder="输入服务商提供的密钥"></label>
+        <p class="hint">支持 HTTP 和 HTTPS。HTTP 以明文传输密钥和正文，请确认网络可信。</p>
+        <label>API Key<input name="apiKey" type="password" autocomplete="off" placeholder="首次保存或更换密钥时输入"></label>
+        <p id="api-key-storage-hint" class="hint"></p>
         <div class="two-columns">
-          <label>模型名<input name="model" required placeholder="gpt-4o-mini"></label>
+          <label>模型名<input name="model" placeholder="可先拉取，翻译前填写并保存"></label>
           <label>可选模型<select id="model-list" disabled><option value="">请先拉取模型列表</option></select></label>
+        </div>
+        <div class="consent">
+          <label><input name="consentGiven" type="checkbox">我同意向上方填写的模型服务地址发送 API Key 用于认证，并在翻译时发送网页选区或正文、模型名和系统提示词（可能含术语表）。</label>
+          <p class="hint">勾选并保存后生效，换址需重新确认。取消勾选立即撤回。<a href="https://github.com/tangf-ai/web-bilingual-translator-extension/blob/main/docs/privacy-policy.md" target="_blank" rel="noopener noreferrer">隐私政策</a></p>
+          <button type="button" id="revoke-consent" class="secondary">撤回同意</button>
         </div>
         <div class="model-actions">
           <button type="button" id="list-models" class="secondary">拉取模型列表</button>
@@ -44,6 +50,10 @@
           <button type="button" id="test-translation" class="secondary">测试翻译</button>
         </div>
         <p id="model-test-status" class="hint" role="status"></p>
+        <details>
+          <summary>权限和网页内容</summary>
+          <p class="hint">storage 在本机保存配置、同意和会话密钥。activeTab 用于操作当前标签页，scripting 在页面缺少翻译脚本时补充脚本与样式。host_permissions 的 &lt;all_urls&gt; 允许访问自选模型和各站点，在网页加载时注册脚本，以便响应快捷键、提取正文、插入译文及按需跟随滚动。浏览器受保护页面可能禁止访问，网页脚本可能读取译文。</p>
+        </details>
         <details>
           <summary>接口格式</summary>
           <p class="hint">默认请求 <code>${baseUrl}/v1/chat/completions</code>，使用 OpenAI 兼容 JSON 和 Bearer API Key。模型需返回与输入段落数一致的 JSON 字符串数组。</p>
@@ -78,7 +88,7 @@
         <label class="checkbox"><input name="autoTranslateOnScroll" type="checkbox"> 滚动时自动翻译</label>
         <label>视口上下各预加载几屏（0–3）<input name="preloadViewports" type="number" min="0" max="3" step="1" required></label>
         <p class="hint">默认关闭。开启并保存后，普通网页会优先翻译当前屏幕内已渲染的正文，默认上下各预加载 1 屏，填 0 只翻译当前屏。浏览器内置页和未加载的内容无法翻译。</p>
-        <p class="hint">打开网页、滚动或加载新内容会将相应正文发送到自定义模型，可能产生费用。可在网页右上角暂停当前页，或在这里关闭并保存。</p>
+        <p class="hint">需先同意发送并保存有效的模型和密钥。启用后，打开网页、滚动或加载新内容会自动发送相应正文，可能产生费用。可在网页右上角暂停当前页，或在这里关闭并保存。</p>
       </section>
 
       <section id="extraction">

@@ -8,7 +8,8 @@ Return only a JSON string array with the same number and order as the input item
 
 export const defaults = {
   baseUrl: '',
-  apiKey: '',
+  consentGiven: false,
+  consentBaseUrl: '',
   model: '',
   sourceLanguage: 'auto',
   targetLanguage: '中文',
@@ -37,20 +38,28 @@ export function normalizePreload(value) {
 
 export function apiAddress(baseUrl) {
   if (!baseUrl) throw new Error('请先在设置中填写自定义大模型 Base URL');
-  const url = new URL(baseUrl);
-  // URL 已规范化 IPv4 和 IPv6，IPv6 主机名保留方括号。
-  const host = url.hostname;
-  const loopback = host === 'localhost' || host === 'localhost.' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
-    throw new Error('请使用 HTTPS 模型服务地址。仅本机回环地址（localhost、127.0.0.0/8、[::1]）允许 HTTP');
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new Error('请填写完整的 HTTP 或 HTTPS 服务地址');
   }
-  if (url.username || url.password || url.search || url.hash || !url.hostname) {
-    throw new Error('请去掉模型服务地址中的凭据、查询参数和片段');
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href) || !url.hostname) {
+    throw new Error('请使用 HTTP 或 HTTPS 服务地址，去掉凭据、查询参数和片段');
   }
   const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '');
   return {
     endpoint: `${url.origin}${path}/v1/chat/completions`,
     modelsEndpoint: `${url.origin}${path}/v1/models`,
-    permission: `${url.protocol}//${url.hostname}/*`
+    permission: `${url.protocol}//${url.hostname}/*`,
+    source: `${url.origin}${path}`
   };
+}
+
+export function serviceSource(baseUrl) {
+  try {
+    return apiAddress(baseUrl).source;
+  } catch {
+    return '';
+  }
 }
