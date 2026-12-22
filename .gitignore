@@ -27,6 +27,9 @@ output/
 test-results/
 playwright-report/
 screenshots/
+!docs/
+!docs/screenshots/
+!docs/screenshots/*.png
 dist/
 build/
 coverage/

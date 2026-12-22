@@ -11,6 +11,22 @@
 
 扩展管理页和工具栏使用 `icons/reader-16.png`、`reader-32.png`、`reader-48.png`、`reader-128.png`。`icons/reader.svg` 是图标源文件。更新图标或代码后，到 `chrome://extensions/` 点击「重新加载」，再刷新已打开的网页和设置页。
 
+## 界面预览
+
+以下截图来自隔离的 Chrome 测试配置和本地模拟 OpenAI 兼容服务。示例只展示界面和测试译文，不包含真实账号、API Key、Token 或个人路径，也不代表任何真实模型服务。
+
+![Popup 阅读控制台](docs/screenshots/popup-console.png)
+
+Popup 阅读控制台提供整页、选中文字和当前段落三种入口，也可以在双语对照、仅译文和仅原文之间切换，并查看暂停、恢复和重试操作。
+
+![Options 设置页](docs/screenshots/options-settings.png)
+
+Options 设置页按模型连接、翻译要求、滚动翻译、网页提取和快捷键分组。截图中的 API Key 保持为空，服务地址使用文档示例地址，模型名为本地演示占位符。
+
+![双语对照阅读层](docs/screenshots/bilingual-reading.png)
+
+普通示例页面展示标题、正文和译文逐段排列，右上角状态条显示滚动自动翻译已开启、队列、处理中和失败数量。
+
 ## 配置自定义大模型
 
 在设置页填写以下内容并保存。
