@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页双语翻译设置</title>
+  <link rel="icon" href="../icons/reader-32.png">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="../icons/reader-128.png" width="34" height="34" alt="">
+      <h1>网页双语翻译<span>设置</span></h1>
+      <div class="actions">
+        <span id="status" role="status"></span>
+        <button type="button" id="reset" class="quiet">恢复默认设置</button>
+        <button type="submit" form="settings-form">保存设置</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <nav aria-label="设置分组">
+      <a href="#connection" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M10 6l2-2a5.7 5.7 0 0 1 8 8l-3 3M14 18l-2 2a5.7 5.7 0 0 1-8-8l3-3"/></svg>模型连接</a>
+      <a href="#translation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3m4 0c-1 5-5 10-10 12m2-9c.6 2 3 5 6 7m1 6 5-12 5 12m-8-4h6"/></svg>翻译要求</a>
+      <a href="#scroll"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/></svg>滚动翻译</a>
+      <a href="#extraction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v2l-7 8v5l-4 2v-7L3 6z"/></svg>网页提取</a>
+      <a href="#keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M9 15h6"/></svg>快捷键</a>
+    </nav>
+    <form id="settings-form">
+      <section id="connection">
+        <h2>模型连接</h2>
+        <p class="intro">使用兼容 OpenAI 的模型服务。密钥保存在本机，翻译请求只发往你填写的地址。</p>
+        <label>服务地址 <small>Base URL</small><input name="baseUrl" type="url" required placeholder="https://your-model-service.example.com"></label>
+        <label>API Key<input name="apiKey" type="password" required autocomplete="off" placeholder="输入服务商提供的密钥"></label>
+        <div class="two-columns">
+          <label>模型名<input name="model" required placeholder="gpt-4o-mini"></label>
+          <label>可选模型<select id="model-list" disabled><option value="">请先拉取模型列表</option></select></label>
+        </div>
+        <div class="model-actions">
+          <button type="button" id="list-models" class="secondary">拉取模型列表</button>
+          <button type="button" id="test-connection" class="secondary">测试连接</button>
+          <button type="button" id="test-translation" class="secondary">测试翻译</button>
+        </div>
+        <p id="model-test-status" class="hint" role="status"></p>
+        <details>
+          <summary>接口格式</summary>
+          <p class="hint">默认请求 <code>${baseUrl}/v1/chat/completions</code>，使用 OpenAI 兼容 JSON 和 Bearer API Key。模型需返回与输入段落数一致的 JSON 字符串数组。</p>
+        </details>
+      </section>
+
+      <section id="translation">
+        <h2>翻译要求</h2>
+        <div class="two-columns">
+          <label>源语言<input name="sourceLanguage" value="auto" placeholder="auto"></label>
+          <label>目标语言<input name="targetLanguage" value="中文" required placeholder="中文"></label>
+        </div>
+        <label>翻译风格
+          <select name="translationStyle">
+            <option value="faithful">忠实</option>
+            <option value="natural">自然</option>
+            <option value="concise">简洁</option>
+          </select>
+        </label>
+        <label class="checkbox"><input name="preserveFormatting" type="checkbox"> 保留段落格式、换行和标点</label>
+        <label>自定义系统提示词
+          <textarea name="systemPrompt" rows="9" spellcheck="false"></textarea>
+        </label>
+        <p class="hint">可用变量：<code>{{sourceLanguage}}</code>、<code>{{targetLanguage}}</code>、<code>{{style}}</code>、<code>{{preserveFormatting}}</code>、<code>{{glossary}}</code>、<code>{{count}}</code>。扩展始终在末尾追加 JSON 字符串数组输出要求。</p>
+        <label>术语表（可选，每行一条“源词=目标词”）
+          <textarea name="glossary" rows="4" placeholder="OpenAI=OpenAI&#10;browser extension=浏览器扩展"></textarea>
+        </label>
+      </section>
+
+      <section id="scroll">
+        <h2>滚动翻译</h2>
+        <label class="checkbox"><input name="autoTranslateOnScroll" type="checkbox"> 滚动时自动翻译</label>
+        <label>视口上下各预加载几屏（0–3）<input name="preloadViewports" type="number" min="0" max="3" step="1" required></label>
+        <p class="hint">默认关闭。开启并保存后，普通网页会优先翻译当前屏幕内已渲染的正文，默认上下各预加载 1 屏，填 0 只翻译当前屏。浏览器内置页和未加载的内容无法翻译。</p>
+        <p class="hint">打开网页、滚动或加载新内容会将相应正文发送到自定义模型，可能产生费用。可在网页右上角暂停当前页，或在这里关闭并保存。</p>
+      </section>
+
+      <section id="extraction">
+        <h2>网页提取</h2>
+        <label>跳过短段落字符数<input name="skipShortParagraphs" type="number" min="0" max="500" step="1"></label>
+        <label>排除 CSS 选择器（逗号或换行分隔）
+          <textarea name="excludeSelectors" rows="4" placeholder=".advertisement, .paywall&#10;[data-no-translate]"></textarea>
+        </label>
+        <p class="hint">无效选择器会在提取时忽略。基础排除项始终包含脚本、样式、表单、按钮、导航和代码块。</p>
+      </section>
+
+      <section id="keys">
+        <h2>快捷键</h2>
+        <h3>Chrome 快捷键</h3>
+        <p id="command-bindings" role="status">正在读取 Chrome 快捷键…</p>
+        <button type="button" id="manage-commands" class="secondary">在 Chrome 中修改快捷键</button>
+        <p class="hint">若已绑定却没有反应，请在允许扩展访问的普通网页测试，或换一个组合。macOS 的 ⇧⌘Y 可能与“制作便笺”服务冲突，可试 ⇧⌘U。</p>
+        <h3>网页内快捷键</h3>
+        <p class="hint">网页内快捷键保存后在普通网页生效。若浏览器或系统截获按键，网页收不到按键，请换一个组合。</p>
+        <div class="shortcut-row">
+          <span>翻译当前网页</span><button type="button" class="shortcut-recorder" data-shortcut="translatePage">点击录制</button><output data-shortcut-output="translatePage"></output>
+        </div>
+        <div class="shortcut-row">
+          <span>切换显示模式</span><button type="button" class="shortcut-recorder" data-shortcut="toggleDisplayMode">点击录制</button><output data-shortcut-output="toggleDisplayMode"></output>
+        </div>
+        <p id="shortcut-hint" class="hint" role="status">组合键至少包含 Ctrl/Command 或 Alt。录制不会修改 Chrome Commands。</p>
+        <label class="checkbox"><input name="forceShortcutCapture" type="checkbox"> 强制拦截网页内快捷键</label>
+        <p class="hint">开启后，输入框和可编辑区域也会响应快捷键，可能影响正常输入或网页操作。浏览器和系统保留的组合键仍由它们处理。</p>
+      </section>
+    </form>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+# macOS and other system files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Dependencies and local package-manager data
+node_modules/
+.npm/
+.pnpm-store/
+
+# Local browser profiles and extension test data
+profile/
+profiles/
+chrome-profile/
+chrome-profile-*/
+.chrome-profile*/
+tmp-profile*/
+*-chrome-profile*/
+user-data-dir/
+test-profile/
+test-profiles/
+test-profile-*/
+
+# Test, build, coverage, and runtime output
+output/
+test-results/
+playwright-report/
+screenshots/
+dist/
+build/
+coverage/
+*.log
+*.tmp
+*.temp
+tmp/
+temp/
+
+# Local environment and editor files
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/

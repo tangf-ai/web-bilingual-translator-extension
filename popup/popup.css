@@ -1,0 +1,45 @@
+:root {
+  font: 14px/1.5 Inter, "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  color: #182f40;
+  background: #fcfbf7;
+}
+* { box-sizing: border-box; }
+body { margin: 0; width: 310px; }
+main { padding: 18px 18px 10px; }
+header, footer, button { display: flex; align-items: center; }
+header { gap: 9px; margin-bottom: 19px; }
+h1 { margin: 0; font-size: 16px; font-weight: 650; }
+svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+button {
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  font-weight: 500;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background-color .15s;
+}
+button:hover, .segments label:hover span { background: #e7efe9; color: #096858; }
+button:focus-visible, input:focus-visible + span { outline: 2px solid #148273; outline-offset: 2px; }
+#options, footer button { color: #506671; font-size: 13px; }
+#options { margin-left: auto; margin-right: -6px; }
+.primary { width: 100%; height: 44px; gap: 10px; color: white; background: #116f62; font-size: 15px; font-weight: 600; }
+.primary svg { width: 19px; height: 19px; }
+.primary:hover { color: white; background: #09594f; }
+.scope { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 9px; }
+.scope button { border: 1px solid #d7dfdb; }
+fieldset { padding: 0; margin: 21px 0 16px; border: none; }
+legend { font-size: 13px; color: #506671; padding: 0; margin-bottom: 8px; }
+.segments { display: grid; grid-template-columns: repeat(3, 1fr); background: #ebefec; border-radius: 10px; padding: 3px; }
+.segments label { position: relative; cursor: pointer; }
+.segments input { position: absolute; opacity: 0; }
+.segments span { display: block; text-align: center; padding: 7px 0; border-radius: 8px; font-size: 13px; }
+.segments input:checked + span { background: white; color: #086658; font-weight: 650; box-shadow: 0 1px 4px #182f401a; }
+#status { margin: 0 0 12px; font-size: 13px; color: #14685e; overflow-wrap: anywhere; }
+#status:empty { display: none; }
+#status.error { color: #a83c26; }
+footer { justify-content: space-between; padding-top: 8px; border-top: 1px solid #dfe5df; }

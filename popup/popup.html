@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页双语翻译</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="../icons/reader-48.png" width="28" height="28" alt="">
+      <h1>网页双语翻译</h1>
+      <button id="options" aria-label="打开设置" title="打开设置">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>设置
+      </button>
+    </header>
+    <button data-mode="page" class="primary">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h12M9 2v3m4 0c-1 5-5 10-10 12m2-9c.6 2 3 5 6 7m1 6 5-12 5 12m-8-4h6"/></svg>
+      翻译当前网页
+    </button>
+    <div class="scope">
+      <button data-mode="selected" aria-label="翻译选中文字">选中文字</button>
+      <button data-mode="current" aria-label="翻译当前段落">当前段落</button>
+    </div>
+    <fieldset id="display-mode">
+      <legend>显示模式</legend>
+      <div class="segments">
+        <label><input type="radio" name="mode" value="bilingual" checked><span>双语对照</span></label>
+        <label><input type="radio" name="mode" value="translated"><span>仅译文</span></label>
+        <label><input type="radio" name="mode" value="original"><span>仅原文</span></label>
+      </div>
+    </fieldset>
+    <p id="status" role="status"></p>
+    <footer>
+      <button id="stop"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>停止</button>
+      <button id="resume"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></svg>恢复</button>
+      <button id="retry"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>重试失败</button>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
