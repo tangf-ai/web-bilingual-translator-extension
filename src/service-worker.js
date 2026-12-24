@@ -111,7 +111,7 @@ async function getContentSettings() {
 
 chrome.commands.onCommand.addListener((command, tab) => {
   const message = command === 'translate-page'
-    ? { type: 'START_TRANSLATION', mode: 'page' }
+    ? { type: 'TOGGLE_PAGE_TRANSLATION' }
     : command === 'toggle-display-mode'
       ? { type: 'TOGGLE_DISPLAY_MODE' }
       : null;

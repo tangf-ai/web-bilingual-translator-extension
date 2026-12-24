@@ -30,7 +30,7 @@
   let themeObserver;
   const MODE_ORDER = ['bilingual', 'translated', 'original'];
   const MODE_LABELS = { bilingual: '双语对照', translated: '仅译文', original: '仅原文' };
-  const state = { displayMode: 'bilingual', batch: [], active: null, message: '' };
+  const state = { displayMode: 'bilingual', batch: [], active: null, message: '', dismissed: 0 };
   const manual = { queue: [], paused: false, failed: [], error: '', completed: 0, skipped: 0 };
   const auto = { queue: [], paused: false, failed: [], error: '', retry: false };
   const AUTO_LIMIT = 64;
@@ -61,7 +61,7 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (message.type === 'START_TRANSLATION' || message.type === 'TOGGLE_DISPLAY_MODE') {
+    if (message.type === 'START_TRANSLATION' || message.type === 'TOGGLE_PAGE_TRANSLATION' || message.type === 'TOGGLE_DISPLAY_MODE') {
       Promise.all([documentReady, settingsReady]).then(() => handleMessage(message, respond));
       return true;
     }
@@ -75,6 +75,10 @@
         case 'START_TRANSLATION':
           if (!contentSettingsReady) throw new Error('读取翻译设置失败，请刷新网页后重试');
           start(message.mode);
+          break;
+        case 'TOGGLE_PAGE_TRANSLATION':
+          if (!contentSettingsReady) throw new Error('读取翻译设置失败，请刷新网页后重试');
+          togglePageTranslation();
           break;
         case 'STOP_TRANSLATION':
           pause();
@@ -165,6 +169,20 @@
       return [paragraphItem(block)].filter(Boolean);
     }
     return Array.from(document.querySelectorAll(BLOCK), paragraphItem).filter(Boolean);
+  }
+
+  function pageTranslationVisible() {
+    return selectionBox.isConnected || document.querySelector('.sb2api-translation, [data-sb2api-translation-id]');
+  }
+
+  // 同一个快捷键反复切换：开着就关，关着就重新整页翻译。
+  function togglePageTranslation() {
+    if (pageTranslationOpen()) closeReading();
+    else start('page');
+  }
+
+  function pageTranslationOpen() {
+    return pageTranslationVisible() || manual.queue.length || manual.failed.length || state.active === manual;
   }
 
   function start(mode) {
@@ -294,6 +312,7 @@
     }
     if (!source.queue.length) return;
     const batch = takeBatch(source);
+    const generation = state.dismissed;
     state.active = source;
     state.batch = batch;
     showStatus();
@@ -302,9 +321,11 @@
         const response = await chrome.runtime.sendMessage({
           type: 'TRANSLATE_BATCH', automatic: source === auto, segments: batch.map(item => item.text)
         });
+        if (generation !== state.dismissed) return;
         if (response?.cancelled) return;
         if (!response?.ok) throw new Error(response?.error || '翻译请求失败');
         for (const [offset, item] of batch.entries()) {
+          if (generation !== state.dismissed) return;
           const inserted = insertTranslation(item, response.translations[offset]);
           if (source === manual) {
             if (inserted) manual.completed++;
@@ -312,22 +333,26 @@
           }
         }
       }
+      if (generation !== state.dismissed) return;
       if (source === manual && !manual.queue.length) {
         manual.paused = false;
         const skipped = manual.skipped ? `，页面已变化，跳过 ${manual.skipped} 段` : '';
         state.message = `翻译完成 · 成功 ${manual.completed} 段${skipped}`;
       }
     } catch (error) {
+      if (generation !== state.dismissed) return;
       if (source === manual || settings.autoTranslateOnScroll) {
         source.failed = batch;
         source.error = error.message;
       }
     } finally {
-      state.active = null;
-      state.batch = [];
-      showStatus();
-      if (manual.queue.length || auto.retry) void processQueue();
-      else scheduleAutoScan();
+      if (generation === state.dismissed) {
+        state.active = null;
+        state.batch = [];
+        showStatus();
+        if (manual.queue.length || auto.retry) void processQueue();
+        else scheduleAutoScan();
+      }
     }
   }
 
@@ -413,9 +438,40 @@
     }
   }
 
-  function closeStatus() {
+  function closeReading() {
+    state.dismissed += 1;
+    manual.queue = [];
+    manual.paused = false;
+    manual.failed = [];
+    manual.error = '';
+    auto.queue = [];
+    auto.failed = [];
+    auto.error = '';
+    auto.retry = false;
+    if (state.active === manual) state.batch = [];
+    clearPageTranslations();
     statusBox.remove();
+  }
+
+  // 关闭阅读层：丢掉本页译文和选区浮层，恢复被隐藏的原文，不保留可再显示的译文。
+  function clearPageTranslations() {
     selectionBox.remove();
+    selectionBox.textContent = '';
+    const seen = new Set();
+    for (const { element, node } of collectTranslationRecords()) {
+      node.remove();
+      if (seen.has(element)) continue;
+      seen.add(element);
+      restoreOriginal(element);
+    }
+    document.querySelectorAll('.sb2api-translation').forEach(node => node.remove());
+    document.querySelectorAll('[data-sb2api-translation-id]').forEach(restoreOriginal);
+  }
+
+  function restoreOriginal(element) {
+    element.classList.remove('sb2api-display-hidden');
+    element.removeAttribute('aria-hidden');
+    element.removeAttribute('data-sb2api-translation-id');
   }
 
   async function loadContentSettings() {
@@ -594,7 +650,7 @@
     const shortcuts = settings.shortcuts || {};
     if (matchesShortcut(current, shortcuts.translatePage)) {
       if (event) consumeShortcut(event);
-      handleMessage({ type: 'START_TRANSLATION', mode: 'page' }, () => {});
+      handleMessage({ type: 'TOGGLE_PAGE_TRANSLATION' }, () => {});
       return;
     }
     if (matchesShortcut(current, shortcuts.toggleDisplayMode)) {
@@ -672,9 +728,11 @@
     mode.title = '切换双语对照、仅译文和仅原文';
     const playback = control('', () => auto.paused || manual.paused ? resume() : pause());
     const retry = control('重试失败', retryFailed);
-    const close = control('关闭', closeStatus);
+    const close = control('关闭', closeReading);
+    close.title = '关闭译文，页面只保留原文';
     const dismiss = control('关闭选区译文', () => {
       selectionBox.remove();
+      selectionBox.textContent = '';
       dismiss.hidden = true;
     });
     statusBox.append(details);

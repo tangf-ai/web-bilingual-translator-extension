@@ -46,7 +46,7 @@ async function showCommandBindings() {
   try {
     const commands = await chrome.commands.getAll();
     const shortcut = name => commands.find(command => command.name === name)?.shortcut || '未绑定';
-    output.textContent = `翻译当前网页：${shortcut('translate-page')}　切换显示模式：${shortcut('toggle-display-mode')}`;
+    output.textContent = `翻译或关闭当前网页：${shortcut('translate-page')}　切换显示模式：${shortcut('toggle-display-mode')}`;
   } catch {
     output.textContent = '无法读取快捷键，请在 Chrome 中查看。';
   }
@@ -335,7 +335,7 @@ function validateShortcut(shortcut, key, all) {
   if (shortcut.key.length === 1 && !/^[A-Z0-9]$/.test(shortcut.key)) return '只支持字母和数字作为普通按键';
   const canonical = canonicalShortcut(shortcut);
   const conflict = shortcutKeys.find(other => other !== key && canonicalShortcut(all[other]) === canonical);
-  if (conflict) return `快捷键与“${conflict === 'translatePage' ? '翻译当前网页' : '切换显示模式'}”冲突`;
+  if (conflict) return `快捷键与“${conflict === 'translatePage' ? '翻译或关闭当前网页' : '切换显示模式'}”冲突`;
   return '';
 }
 
