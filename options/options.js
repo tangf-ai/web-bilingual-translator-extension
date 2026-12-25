@@ -60,8 +60,8 @@ async function send(message) {
 
 function updateKeyHint() {
   apiKeyHint.textContent = savedKeySource && savedKeySource === serviceSource(form.elements.baseUrl.value)
-    ? '当前地址已保存会话密钥，留空沿用。重启浏览器或重载扩展后请重新输入。'
-    : '请为当前地址输入密钥。仅保存在本次会话中，重启浏览器或重载扩展后需重新输入。';
+    ? '当前地址已保存加密密钥，留空沿用。重启浏览器或重载扩展后仍会保留。'
+    : '请为当前地址输入密钥。密钥会加密保存在本机，重启浏览器或重载扩展后无需重新输入。';
 }
 
 async function loadSettings() {

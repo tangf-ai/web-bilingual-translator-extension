@@ -1,4 +1,7 @@
 import { defaults, apiAddress, serviceSource, DEFAULT_SYSTEM_PROMPT, normalizePreload } from './settings.js';
+import { sealApiKey, openApiKey, isVaultBoundTo, clearKeyVault } from './key-vault.js';
+
+const VAULT_KEY = 'apiKeyVault';
 
 // 仅向内容脚本发送提取、滚动和快捷键配置。
 const contentDefaults = {
@@ -18,14 +21,41 @@ let writes = initializeStorage();
 async function initializeStorage() {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const legacy = await chrome.storage.local.get(['apiKey', 'baseUrl']);
-  if (!('apiKey' in legacy)) return;
-  const source = serviceSource(legacy.baseUrl);
-  const { apiKey } = await chrome.storage.session.get('apiKey');
-  if (!apiKey && legacy.apiKey && source) {
-    await chrome.storage.session.set({ apiKey: legacy.apiKey, apiKeyBaseUrl: source });
+  await migrateLegacyApiKey();
+}
+
+// 把旧版本 storage.local / storage.session 中的明文密钥迁入加密存储。
+async function migrateLegacyApiKey() {
+  const [local, session] = await Promise.all([
+    chrome.storage.local.get(['apiKey', 'baseUrl', VAULT_KEY]),
+    chrome.storage.session.get(['apiKey', 'apiKeyBaseUrl'])
+  ]);
+  const hasLegacyPlaintext = 'apiKey' in local || 'apiKey' in session || 'apiKeyBaseUrl' in session;
+  if (!hasLegacyPlaintext) return;
+  const source = serviceSource(local.baseUrl);
+  let existingUsable = false;
+  if (isVaultBoundTo(local[VAULT_KEY], source)) {
+    try {
+      await openApiKey(local[VAULT_KEY], source);
+      existingUsable = true;
+    } catch {
+      existingUsable = false;
+    }
   }
-  await chrome.storage.local.remove('apiKey');
+  const legacyKey = session.apiKey && session.apiKeyBaseUrl === source && source
+    ? session.apiKey
+    : (local.apiKey && source ? local.apiKey : '');
+  if (!existingUsable && legacyKey) {
+    try {
+      await chrome.storage.local.set({ [VAULT_KEY]: await sealApiKey(legacyKey, source) });
+    } catch (error) {
+      // 保留旧数据以便下次重试，避免迁移失败直接丢密钥。
+      console.warn('无法迁移旧版 API Key', error);
+      return;
+    }
+  }
+  if ('apiKey' in local) await chrome.storage.local.remove('apiKey');
+  await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
 }
 
 function hasConsent(settings) {
@@ -39,34 +69,53 @@ async function updateSettings(message) {
     return;
   }
   if (message.type === 'RESET_SETTINGS') {
-    await chrome.storage.local.set(defaults);
+    await chrome.storage.local.set({ ...defaults, [VAULT_KEY]: null });
+    await chrome.storage.local.remove('apiKey');
     await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
+    await clearKeyVault();
     return;
   }
   const { settings, apiKey } = message;
   const { source } = apiAddress(settings.baseUrl);
-  const current = await chrome.storage.local.get(defaults);
+  const current = await chrome.storage.local.get({ ...defaults, [VAULT_KEY]: null });
+  const currentVault = current[VAULT_KEY];
   if (settings.consentGiven && !message.confirmed &&
       (!hasConsent(current) || current.consentBaseUrl !== source)) {
     throw new Error('请重新勾选发送同意并保存');
   }
-  // 两个区域不能原子写入，密钥与同意各自绑定地址，写入中途换址也不会串用。
-  if (apiKey) {
-    await chrome.storage.session.set({ apiKey, apiKeyBaseUrl: source });
-  } else if (source !== serviceSource(current.baseUrl)) {
-    await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
-  }
   const values = Object.fromEntries(Object.entries(settings).filter(([key]) => Object.hasOwn(defaults, key)));
-  await chrome.storage.local.set({ ...values, consentBaseUrl: settings.consentGiven ? source : '' });
+  const update = { ...values, consentBaseUrl: settings.consentGiven ? source : '' };
+  let resetKeyMaterial = false;
+  if (apiKey) {
+    // 密钥密文与设置同批写入 storage.local，并通过 source 绑定当前服务地址。
+    update[VAULT_KEY] = await sealApiKey(apiKey, source);
+  } else if (source !== serviceSource(current.baseUrl)) {
+    update[VAULT_KEY] = null;
+    resetKeyMaterial = isVaultBoundTo(currentVault, serviceSource(current.baseUrl));
+  }
+  await chrome.storage.local.set(update);
+  await chrome.storage.local.remove('apiKey');
+  await chrome.storage.session.remove(['apiKey', 'apiKeyBaseUrl']);
+  if (resetKeyMaterial) await clearKeyVault();
 }
 
 async function readSettings() {
   await writes;
-  const [settings, session] = await Promise.all([
-    chrome.storage.local.get(defaults), chrome.storage.session.get(['apiKey', 'apiKeyBaseUrl'])
+  const [settings, vaultResult] = await Promise.all([
+    chrome.storage.local.get(defaults), chrome.storage.local.get(VAULT_KEY)
   ]);
-  const hasKey = !!session.apiKey && session.apiKeyBaseUrl === serviceSource(settings.baseUrl);
+  const hasKey = await hasAvailableKey(vaultResult[VAULT_KEY], serviceSource(settings.baseUrl));
   return { settings, hasKey };
+}
+
+async function hasAvailableKey(vault, source) {
+  if (!isVaultBoundTo(vault, source)) return false;
+  try {
+    await openApiKey(vault, source);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -92,8 +141,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.storage.onChanged.addListener(async (changes, area) => {
-  const relevant = area === 'session' ? changes.apiKey || changes.apiKeyBaseUrl :
-    area === 'local' && [...Object.keys(contentDefaults), 'consentGiven', 'consentBaseUrl', 'baseUrl', 'model'].some(key => changes[key]);
+  const relevant = area === 'local' &&
+    [...Object.keys(contentDefaults), 'consentGiven', 'consentBaseUrl', 'baseUrl', 'model', VAULT_KEY].some(key => changes[key]);
   if (!relevant) return;
   const settings = await getContentSettings();
   const tabs = await chrome.tabs.query({});
@@ -200,13 +249,20 @@ async function fetchModelJson(address, body, automatic = false, timeoutMs = 1500
   }
   // 在唯一的网络入口复核已保存的同意和密钥，不能用消息里的参数授权。
   await writes;
-  const { apiKey, apiKeyBaseUrl } = await chrome.storage.session.get(['apiKey', 'apiKeyBaseUrl']);
-  const current = await chrome.storage.local.get(defaults);
+  const current = await chrome.storage.local.get({ ...defaults, [VAULT_KEY]: null });
   if (automatic && current.autoTranslateOnScroll !== true) return null;
   if (!hasConsent(current) || current.consentBaseUrl !== address.source) {
     throw new Error('请确认当前服务地址，勾选发送同意并保存');
   }
-  if (!apiKey || apiKeyBaseUrl !== address.source) throw new Error('请为当前地址重新输入 API Key 并保存');
+  if (!isVaultBoundTo(current[VAULT_KEY], address.source)) {
+    throw new Error('请为当前地址重新输入 API Key 并保存');
+  }
+  let apiKey;
+  try {
+    apiKey = await openApiKey(current[VAULT_KEY], address.source);
+  } catch {
+    throw new Error('无法读取已保存的 API Key，请重新输入并保存');
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {

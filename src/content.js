@@ -2,7 +2,10 @@
 (() => {
   if (globalThis.webBilingualTranslatorLoaded) return;
 
-  const BLOCK = 'p,li,blockquote,h1,h2,h3,h4,h5,h6';
+  const IS_X = /^(?:[\w-]+\.)?(?:x|twitter)\.com$/i.test(location.hostname);
+  // X 的帖子正文在 div[lang][dir="auto"] 里，新版本也使用 data-testid="tweetText"。
+  const X_TEXT_SELECTOR = IS_X ? '[data-testid="tweetText"], div[lang][dir="auto"]' : '';
+  const BLOCK = ['p', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', X_TEXT_SELECTOR].filter(Boolean).join(',');
   const BASE_EXCLUDED = [
     'script', 'style', 'noscript', 'template', 'input', 'textarea', 'select', 'option', 'button',
     'form', 'nav', 'footer', 'aside', 'pre', 'code', '[hidden]', '[inert]', '[aria-hidden="true"]',
@@ -31,10 +34,11 @@
   const MODE_ORDER = ['bilingual', 'translated', 'original'];
   const MODE_LABELS = { bilingual: '双语对照', translated: '仅译文', original: '仅原文' };
   const state = { displayMode: 'bilingual', batch: [], active: null, message: '', dismissed: 0 };
-  const manual = { queue: [], paused: false, failed: [], error: '', completed: 0, skipped: 0 };
+  const manual = { queue: [], paused: false, failed: [], error: '', completed: 0, skipped: 0, total: 0, lazy: false };
   const auto = { queue: [], paused: false, failed: [], error: '', retry: false };
   const AUTO_LIMIT = 64;
   const nearby = new Set();
+  const workingElements = new Set();
   let intersectionObserver;
   let scanTimer;
   let selector = BASE_EXCLUDED;
@@ -137,6 +141,10 @@
   function paragraphItem(element) {
     if (!element?.isConnected || element.closest(selector) || !element.getClientRects().length) return null;
     if (element.checkVisibility && !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null;
+    // 跳过包住 X 帖子正文的时间线卡片容器，只翻译正文本身。
+    if (IS_X && !element.matches(X_TEXT_SELECTOR) && element.querySelector(X_TEXT_SELECTOR)) return null;
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
     const previous = translations.get(element);
     if (previous?.node.isConnected) return null;
     const linkedNode = element.dataset.sb2apiTranslationId
@@ -168,7 +176,7 @@
       const block = focus?.closest(BLOCK) || document.activeElement?.closest(BLOCK) || center?.closest(BLOCK);
       return [paragraphItem(block)].filter(Boolean);
     }
-    return Array.from(document.querySelectorAll(BLOCK), paragraphItem).filter(Boolean);
+    return [];
   }
 
   function pageTranslationVisible() {
@@ -182,21 +190,69 @@
   }
 
   function pageTranslationOpen() {
-    return pageTranslationVisible() || manual.queue.length || manual.failed.length || state.active === manual;
+    return pageTranslationVisible() || manual.lazy || manual.queue.length || manual.failed.length || state.active === manual;
   }
 
   function start(mode) {
+    if (manual.lazy) {
+      if (mode !== 'page') throw new Error('请先关闭当前整页翻译');
+      if (manual.failed.length) throw new Error('请先重试失败批次或关闭当前整页翻译');
+      if (manual.paused) {
+        resume();
+        return;
+      }
+      scanViewport(true);
+      return;
+    }
     if (manual.queue.length || manual.failed.length || state.active === manual) throw new Error('请先完成当前手动翻译');
+    if (mode === 'page') {
+      startLazyPage();
+      return;
+    }
     const busy = new Set([...state.batch, ...auto.failed].map(item => item.element));
     const queue = collectItems(mode).filter(item => item.range || !busy.has(item.element));
     if (!queue.length) throw new Error('未找到可翻译的新段落，请在正文中选择文字后重试');
     // 手动任务优先，结束后再按最新视口重建自动队列。
     auto.queue = [];
     manual.queue = queue;
+    manual.lazy = false;
+    manual.paused = false;
+    manual.failed = [];
+    manual.error = '';
     manual.completed = 0;
     manual.skipped = 0;
+    manual.total = queue.length;
     state.message = '';
-    selectionBox.remove();
+    clearSelectionBox();
+    if (mode === 'selected' && queue[0].range) showSelectionLoading(queue[0].range);
+    showStatus();
+    void processQueue();
+  }
+
+  // 整页翻译不再一次性收集全文，只翻译当前视口和预加载范围内的段落。
+  function startLazyPage() {
+    const initialCandidates = collectViewportCandidates(document.querySelectorAll(BLOCK), manual);
+    const initialQueue = buildViewportQueue(initialCandidates);
+    if (!initialQueue.length && !state.active) {
+      const hasAny = Array.from(document.querySelectorAll(BLOCK)).some(element => paragraphItem(element));
+      if (!hasAny) throw new Error('未找到可翻译的新段落');
+    }
+    auto.queue = [];
+    auto.failed = [];
+    auto.error = '';
+    auto.retry = false;
+    auto.paused = false;
+    manual.lazy = true;
+    manual.queue = initialQueue;
+    manual.paused = false;
+    manual.failed = [];
+    manual.error = '';
+    manual.completed = 0;
+    manual.skipped = 0;
+    manual.total = 0;
+    state.message = '只翻译当前视口和预加载范围内的段落，滚动时继续按需翻译';
+    clearSelectionBox();
+    startWatching();
     showStatus();
     void processQueue();
   }
@@ -247,20 +303,30 @@
   }
 
   function pause() {
-    if (manual.queue.length || state.active === manual) manual.paused = true;
+    if (manual.queue.length || state.active === manual || manual.lazy) manual.paused = true;
     if (settings.autoTranslateOnScroll) {
       auto.paused = true;
       stopWatching();
     }
+    if (manual.lazy) {
+      stopWatching();
+      manual.queue = [];
+    }
+    clearWorkingElements();
+    if (selectionBox.getAttribute('aria-busy') === 'true') clearSelectionBox();
     showStatus();
   }
 
   function resume() {
     manual.paused = false;
-    if (auto.paused) {
-      auto.paused = false;
+    if (auto.paused) auto.paused = false;
+    if (manual.lazy) {
       startWatching();
+      showStatus();
+      scanViewport(true);
+      return;
     }
+    if (settings.autoTranslateOnScroll) startWatching();
     showStatus();
     void processQueue();
   }
@@ -270,11 +336,13 @@
       manual.queue.unshift(...manual.failed);
       manual.failed = [];
       manual.error = '';
-    } else if (auto.failed.length && settings.autoTranslateOnScroll) {
+      if (manual.lazy && !manual.paused) startWatching();
+    } else if (auto.failed.length && settings.autoTranslateOnScroll && !manual.lazy) {
       auto.retry = true;
     } else {
       throw new Error('当前没有失败的批次');
     }
+    showStatus();
     void processQueue();
   }
 
@@ -301,7 +369,7 @@
     if (state.active || manual.paused || manual.failed.length) return;
     const source = manual.queue.length ? manual : auto;
     if (source === auto) {
-      if (!settings.autoTranslateOnScroll || auto.paused || document.hidden) return;
+      if (!settings.autoTranslateOnScroll || auto.paused || document.hidden || manual.lazy) return;
       if (auto.failed.length && !auto.retry) return;
       if (auto.retry) {
         auto.queue = auto.failed;
@@ -315,6 +383,7 @@
     const generation = state.dismissed;
     state.active = source;
     state.batch = batch;
+    setWorkingElements(batch);
     showStatus();
     try {
       if (batch.length) {
@@ -335,23 +404,37 @@
       }
       if (generation !== state.dismissed) return;
       if (source === manual && !manual.queue.length) {
-        manual.paused = false;
-        const skipped = manual.skipped ? `，页面已变化，跳过 ${manual.skipped} 段` : '';
-        state.message = `翻译完成 · 成功 ${manual.completed} 段${skipped}`;
+        if (manual.lazy) {
+          state.message = '只翻译当前视口和预加载范围内的段落，滚动时继续按需翻译';
+        } else {
+          manual.paused = false;
+          const skipped = manual.skipped ? `，页面已变化，跳过 ${manual.skipped} 段` : '';
+          state.message = `翻译完成 · 成功 ${manual.completed} 段${skipped}`;
+        }
       }
     } catch (error) {
       if (generation !== state.dismissed) return;
       if (source === manual || settings.autoTranslateOnScroll) {
         source.failed = batch;
         source.error = error.message;
+        if (source === manual && manual.lazy) manual.queue = [];
+        if (batch.some(item => item.range)) clearSelectionBox();
       }
     } finally {
-      if (generation === state.dismissed) {
+      if (state.batch === batch) {
+        clearWorkingElements();
         state.active = null;
         state.batch = [];
-        showStatus();
-        if (manual.queue.length || auto.retry) void processQueue();
-        else scheduleAutoScan();
+        if (generation === state.dismissed) {
+          showStatus();
+          if (manual.queue.length || auto.retry) void processQueue();
+          else scheduleViewportScan();
+        } else if (manual.lazy || manual.queue.length || manual.failed.length) {
+          // 关闭后立刻开始的新任务：旧请求收尾后继续处理新队列。
+          showStatus();
+          if (manual.queue.length || auto.retry) void processQueue();
+          else if (manual.lazy) scheduleViewportScan();
+        }
       }
     }
   }
@@ -391,31 +474,80 @@
 
   function insertTranslation(item, translation) {
     if (item.range) {
-      const rect = item.range.getBoundingClientRect();
       selectionBox.textContent = translation;
-      document.body.append(selectionBox);
+      selectionBox.removeAttribute('aria-busy');
+      if (!selectionBox.isConnected) document.body.append(selectionBox);
       selectionBox.scrollTop = 0;
-      const left = Math.min(rect.left, innerWidth - selectionBox.offsetWidth - 16);
-      const top = Math.min(rect.bottom + 8, innerHeight - selectionBox.offsetHeight - 16);
-      selectionBox.style.left = `${Math.max(16, left)}px`;
-      selectionBox.style.top = `${Math.max(16, top)}px`;
+      positionSelectionBox(item.range);
       return true;
     }
     const { element, text } = item;
     if (paragraphItem(element)?.text !== text) return false;
     translations.get(element)?.node.remove();
     const node = document.createElement('div');
-    node.className = 'sb2api-translation';
+    node.className = 'sb2api-translation sb2api-translation-enter';
     applyTranslationStyle(node, translationStyle(element));
     node.textContent = translation;
     const id = `translation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     node.dataset.sb2apiTranslationFor = id;
     element.dataset.sb2apiTranslationId = id;
     element.after(node);
+    workingElements.delete(element);
+    element.removeAttribute('data-sb2api-active');
     translations.set(element, { original: readText(element, null, true), node });
     watchReadingStyles();
     displayPair(element, node);
     return true;
+  }
+
+  function showSelectionLoading(range) {
+    selectionBox.replaceChildren();
+    const loading = document.createElement('div');
+    loading.className = 'sb2api-selection-loading';
+    loading.setAttribute('role', 'status');
+    const label = document.createElement('span');
+    label.className = 'sb2api-selection-loading__label';
+    label.textContent = '正在翻译选中文字…';
+    loading.append(label);
+    for (const short of [false, true, false]) {
+      const line = document.createElement('span');
+      line.className = short ? 'sb2api-skeleton-line is-short' : 'sb2api-skeleton-line';
+      line.setAttribute('aria-hidden', 'true');
+      loading.append(line);
+    }
+    selectionBox.append(loading);
+    selectionBox.setAttribute('aria-busy', 'true');
+    document.body.append(selectionBox);
+    positionSelectionBox(range);
+  }
+
+  function positionSelectionBox(range) {
+    const rect = range.getBoundingClientRect();
+    const left = Math.min(rect.left, innerWidth - selectionBox.offsetWidth - 16);
+    const top = Math.min(rect.bottom + 8, innerHeight - selectionBox.offsetHeight - 16);
+    selectionBox.style.left = `${Math.max(16, left)}px`;
+    selectionBox.style.top = `${Math.max(16, top)}px`;
+  }
+
+  function clearSelectionBox() {
+    selectionBox.remove();
+    selectionBox.removeAttribute('aria-busy');
+    selectionBox.replaceChildren();
+    selectionBox.textContent = '';
+  }
+
+  function setWorkingElements(items) {
+    clearWorkingElements();
+    for (const item of items) {
+      if (item.range || !item.element?.isConnected) continue;
+      item.element.setAttribute('data-sb2api-active', '');
+      workingElements.add(item.element);
+    }
+  }
+
+  function clearWorkingElements() {
+    for (const element of workingElements) element.removeAttribute('data-sb2api-active');
+    workingElements.clear();
   }
 
   function watchReadingStyles() {
@@ -440,23 +572,33 @@
 
   function closeReading() {
     state.dismissed += 1;
+    const wasLazy = manual.lazy;
+    manual.lazy = false;
     manual.queue = [];
     manual.paused = false;
     manual.failed = [];
     manual.error = '';
+    manual.completed = 0;
+    manual.skipped = 0;
+    manual.total = 0;
     auto.queue = [];
     auto.failed = [];
     auto.error = '';
     auto.retry = false;
-    if (state.active === manual) state.batch = [];
+    if (state.active) {
+      state.active = null;
+      state.batch = [];
+    }
+    clearWorkingElements();
     clearPageTranslations();
     statusBox.remove();
+    if (wasLazy && !(settings.autoTranslateOnScroll && !auto.paused)) stopWatching();
   }
 
   // 关闭阅读层：丢掉本页译文和选区浮层，恢复被隐藏的原文，不保留可再显示的译文。
   function clearPageTranslations() {
-    selectionBox.remove();
-    selectionBox.textContent = '';
+    clearSelectionBox();
+    clearWorkingElements();
     const seen = new Set();
     for (const { element, node } of collectTranslationRecords()) {
       node.remove();
@@ -496,7 +638,7 @@
     settings.shortcuts = normalizeShortcuts(value?.shortcuts);
     selector = excludedSelector();
     contentSettingsReady = true;
-    if (!wasEnabled && !settings.autoTranslateOnScroll) return;
+    if (!wasEnabled && !settings.autoTranslateOnScroll && !manual.lazy) return;
     stopWatching();
     if (!settings.autoTranslateOnScroll) {
       auto.paused = false;
@@ -505,7 +647,8 @@
       auto.error = '';
     }
     documentReady.then(() => {
-      if (settings.autoTranslateOnScroll && !auto.paused) startWatching();
+      if ((settings.autoTranslateOnScroll && !auto.paused) || (manual.lazy && !manual.paused)) startWatching();
+      if (manual.lazy && !manual.paused && !manual.failed.length) scanViewport(true);
       showStatus();
     });
   }
@@ -520,8 +663,12 @@
     try { document.createDocumentFragment().querySelector(selector); return true; } catch { return false; }
   }
 
+  function watchingNeeded() {
+    return (manual.lazy && !manual.paused) || (settings.autoTranslateOnScroll && !auto.paused);
+  }
+
   function startWatching() {
-    if (intersectionObserver || !settings.autoTranslateOnScroll || auto.paused) return;
+    if (intersectionObserver || !watchingNeeded()) return;
     observedHeight = innerHeight;
     intersectionObserver = new IntersectionObserver((entries, observer) => {
       if (observer !== intersectionObserver) return;
@@ -529,16 +676,16 @@
         if (isIntersecting && target.isConnected) nearby.add(target);
         else nearby.delete(target);
       }
-      scheduleAutoScan();
+      scheduleViewportScan();
     }, { rootMargin: `${observedHeight * settings.preloadViewports}px 0px` });
     document.querySelectorAll(BLOCK).forEach(element => intersectionObserver.observe(element));
     mutations.observe(document.documentElement, {
       childList: true, subtree: true, characterData: true,
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'translate']
     });
-    window.addEventListener('scroll', scheduleAutoScan, { passive: true, capture: true });
-    window.addEventListener('resize', scheduleAutoScan);
-    document.addEventListener('visibilitychange', scheduleAutoScan);
+    window.addEventListener('scroll', scheduleViewportScan, { passive: true, capture: true });
+    window.addEventListener('resize', scheduleViewportScan);
+    document.addEventListener('visibilitychange', scheduleViewportScan);
   }
 
   function stopWatching() {
@@ -549,9 +696,9 @@
     intersectionObserver?.disconnect();
     intersectionObserver = null;
     mutations.disconnect();
-    window.removeEventListener('scroll', scheduleAutoScan, true);
-    window.removeEventListener('resize', scheduleAutoScan);
-    document.removeEventListener('visibilitychange', scheduleAutoScan);
+    window.removeEventListener('scroll', scheduleViewportScan, true);
+    window.removeEventListener('resize', scheduleViewportScan);
+    document.removeEventListener('visibilitychange', scheduleViewportScan);
   }
 
   function trackBlock(element) {
@@ -582,25 +729,18 @@
         node.querySelectorAll(BLOCK).forEach(trackBlock);
       }
     }
-    if (changed) scheduleAutoScan();
+    if (changed) scheduleViewportScan();
   }
 
-  function scheduleAutoScan() {
-    if (intersectionObserver && !scanTimer) scanTimer = setTimeout(scanAutoViewport, 120);
+  function scheduleViewportScan() {
+    if (intersectionObserver && !scanTimer) scanTimer = setTimeout(scanViewport, 120);
   }
 
-  function scanAutoViewport() {
-    scanTimer = null;
-    if (!chrome.runtime?.id || observedHeight !== innerHeight) {
-      stopWatching();
-      if (chrome.runtime?.id) startWatching();
-      return;
-    }
-    if (!intersectionObserver || document.hidden || manual.queue.length || state.active === manual) return;
+  function collectViewportCandidates(sourceElements, source) {
     const margin = innerHeight * settings.preloadViewports;
-    const busy = new Set([...state.batch, ...auto.failed].map(item => item.element));
+    const busy = new Set([...state.batch, ...source.failed].map(item => item.element));
     const candidates = [];
-    for (const element of nearby) {
+    for (const element of sourceElements) {
       if (!element.isConnected || busy.has(element)) continue;
       const previous = translations.get(element);
       if (previous) {
@@ -619,14 +759,43 @@
       const distance = Math.max(0, -rect.bottom, rect.top - innerHeight);
       candidates.push({ element, distance, top: rect.top });
     }
-    // 每次以最新视口替换尚未发送的候选项，避免快速跳转后继续翻译旧位置。
+    // 每次以最新视口排序，避免快速跳转后继续翻译旧位置。
     candidates.sort((a, b) => a.distance - b.distance || a.top - b.top);
-    auto.queue = [];
+    return candidates;
+  }
+
+  function buildViewportQueue(candidates) {
+    const queue = [];
     for (const { element } of candidates) {
       const item = paragraphItem(element);
-      if (item) auto.queue.push(item);
-      if (auto.queue.length === AUTO_LIMIT) break;
+      if (item) queue.push(item);
+      if (queue.length === AUTO_LIMIT) break;
     }
+    return queue;
+  }
+
+  function scanViewport(forceGeometry = false) {
+    scanTimer = null;
+    if (!chrome.runtime?.id || observedHeight !== innerHeight) {
+      stopWatching();
+      if (chrome.runtime?.id) {
+        startWatching();
+        if (manual.lazy && !manual.paused) scanViewport(true);
+        else scheduleViewportScan();
+      }
+      return;
+    }
+    if (!intersectionObserver || document.hidden) return;
+    if (manual.lazy) {
+      if (manual.paused || manual.failed.length) return;
+    } else {
+      if (!settings.autoTranslateOnScroll || auto.paused) return;
+      if (manual.queue.length || state.active === manual) return;
+    }
+    const source = manual.lazy ? manual : auto;
+    const sourceElements = forceGeometry ? document.querySelectorAll(BLOCK) : nearby;
+    const candidates = collectViewportCandidates(sourceElements, source);
+    source.queue = buildViewportQueue(candidates);
     showStatus();
     void processQueue();
   }
@@ -702,6 +871,14 @@
   }
 
   function createToolbar() {
+    const progress = document.createElement('div');
+    progress.className = 'sb2api-progress';
+    progress.setAttribute('role', 'progressbar');
+    progress.setAttribute('aria-label', '翻译进度');
+    progress.hidden = true;
+    const progressBar = document.createElement('span');
+    progress.append(progressBar);
+    statusBox.append(progress);
     function control(label, action) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -731,38 +908,69 @@
     const close = control('关闭', closeReading);
     close.title = '关闭译文，页面只保留原文';
     const dismiss = control('关闭选区译文', () => {
-      selectionBox.remove();
-      selectionBox.textContent = '';
+      clearSelectionBox();
       dismiss.hidden = true;
     });
     statusBox.append(details);
-    return { summary, mode, playback, retry, close, dismiss, details };
+    return { summary, mode, playback, retry, close, dismiss, details, progress, progressBar };
   }
 
   function showStatus(message = state.message) {
     if (!document.body) return;
     const enabled = settings.autoTranslateOnScroll;
+    const lazy = manual.lazy;
     const paused = auto.paused || manual.paused;
     const failed = manual.failed.length + auto.failed.length;
     const queued = manual.queue.length + auto.queue.length;
-    const summary = enabled ? '自动翻译已开启' : '自动翻译已关闭';
-    const progress = `队列 ${queued} · 处理中 ${state.batch.length} · 失败 ${failed}`;
+    const finished = manual.completed + manual.skipped;
+    const manualInProgress = !lazy && manual.total > 0 && finished < manual.total &&
+      (state.active === manual || manual.queue.length > 0 || manual.failed.length > 0);
+    const working = !paused && !failed && Boolean(state.active || queued) && !message.startsWith('操作失败');
+    const summary = lazy ? '整页按需翻译（只处理可见范围）'
+      : enabled ? '自动翻译已开启' : '自动翻译已关闭';
+    const progress = lazy
+      ? `队列 ${queued} · 处理中 ${state.batch.length} · 失败 ${failed} · 已译 ${manual.completed} 段`
+      : `队列 ${queued} · 处理中 ${state.batch.length} · 失败 ${failed}` +
+        (manual.total ? ` · 已完成 ${Math.min(finished, manual.total)}/${manual.total}` : '');
     const detail = manual.error || auto.error || message;
     let label = enabled ? '自动翻译' : '自动翻译已关闭';
-    if (message.startsWith('翻译完成')) label = '翻译完成';
-    if (state.active || queued) label = `翻译中 ${state.batch.length || queued}`;
+    if (lazy) label = manual.completed ? `按需翻译 · 已译 ${manual.completed} 段` : '按需翻译';
+    if (message.startsWith('翻译完成') && !lazy) label = '翻译完成';
+    if (state.active || queued) {
+      if (manualInProgress) label = `翻译中 ${Math.min(finished, manual.total)}/${manual.total}`;
+      else if (lazy) label = `按需翻译中${manual.completed ? ` · 已译 ${manual.completed} 段` : ''}`;
+      else label = `翻译中 ${state.batch.length || queued}`;
+    }
     if (paused) label = '已暂停';
     if (failed) label = `失败 ${failed}`;
     if (message.startsWith('操作失败')) label = '操作失败';
     if (toolbar.summary.textContent !== label) toolbar.summary.textContent = label;
-    toolbar.summary.dataset.tone = failed ? 'error' : paused ? 'paused' : 'normal';
+    toolbar.summary.dataset.tone = failed ? 'error' : paused ? 'paused' : working ? 'busy' : 'normal';
+    statusBox.dataset.busy = working ? 'true' : 'false';
+    statusBox.setAttribute('aria-busy', String(working));
+    toolbar.progress.hidden = !working;
+    if (working && manualInProgress) {
+      const percent = Math.round((Math.min(finished, manual.total) / manual.total) * 100);
+      toolbar.progress.dataset.mode = 'determinate';
+      toolbar.progress.setAttribute('aria-valuemin', '0');
+      toolbar.progress.setAttribute('aria-valuemax', '100');
+      toolbar.progress.setAttribute('aria-valuenow', String(percent));
+      toolbar.progressBar.style.width = `${percent}%`;
+    } else if (working) {
+      toolbar.progress.dataset.mode = 'indeterminate';
+      toolbar.progress.removeAttribute('aria-valuemin');
+      toolbar.progress.removeAttribute('aria-valuemax');
+      toolbar.progress.removeAttribute('aria-valuenow');
+      toolbar.progressBar.style.width = '';
+    }
     toolbar.mode.textContent = MODE_LABELS[state.displayMode];
     toolbar.mode.setAttribute('aria-label', `模式：${toolbar.mode.textContent}`);
-    toolbar.playback.hidden = !paused && !enabled && !state.active && !queued;
-    toolbar.playback.textContent = paused ? '恢复' : enabled ? '暂停' : '停止';
+    toolbar.playback.hidden = !paused && !enabled && !state.active && !queued && !lazy;
+    toolbar.playback.textContent = paused ? '恢复' : enabled || lazy ? '暂停' : '停止';
     toolbar.retry.hidden = !failed || paused;
-    toolbar.close.hidden = Boolean(enabled || state.active || queued || failed);
-    toolbar.dismiss.hidden = !selectionBox.isConnected || !toolbar.close.hidden;
+    toolbar.close.hidden = !lazy && Boolean(enabled || state.active || queued || failed);
+    toolbar.dismiss.hidden = !selectionBox.isConnected || !toolbar.close.hidden ||
+      selectionBox.getAttribute('aria-busy') === 'true';
     toolbar.details.textContent = [summary, progress, detail].filter(Boolean).join('\n');
     if (message.startsWith('操作失败')) {
       toolbar.details.hidden = false;

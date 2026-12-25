@@ -32,6 +32,7 @@
   --paper: #fffef9;
   --ink: #193446;
   --teal: #086d60;
+  --teal-soft: #14958038;
   --wash: #e3f3ed;
   --line: #18344224;
   position: fixed;
@@ -104,6 +105,56 @@
 .sb2api-status .sb2api-summary[aria-expanded="true"]::after { transform: rotate(225deg); margin-top: 3px; }
 .sb2api-status .sb2api-summary[data-tone="paused"]::before { background: #b67d36; }
 .sb2api-status .sb2api-summary[data-tone="error"]::before { background: #cd5740; }
+.sb2api-status .sb2api-summary[data-tone="busy"]::before {
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  background: transparent;
+  border: 2px solid var(--teal-soft);
+  border-top-color: var(--teal);
+  animation: sb2api-spin .75s linear infinite;
+}
+.sb2api-progress {
+  flex-basis: 100%;
+  height: 3px;
+  margin: 2px 4px 3px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.sb2api-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--teal);
+  position: relative;
+  overflow: hidden;
+}
+.sb2api-progress[data-mode="indeterminate"] span {
+  width: 38%;
+  animation: sb2api-progress-slide 1.15s ease-in-out infinite;
+}
+.sb2api-progress[data-mode="determinate"] span {
+  width: 0;
+  min-width: 8px;
+  transition: width .3s ease;
+}
+.sb2api-progress[data-mode="determinate"] span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, #ffffff8c, transparent);
+  transform: translateX(-100%);
+  animation: sb2api-progress-sheen 1.15s linear infinite;
+}
+@keyframes sb2api-spin { to { transform: rotate(360deg); } }
+@keyframes sb2api-progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(290%); }
+}
+@keyframes sb2api-progress-sheen {
+  to { transform: translateX(100%); }
+}
 .sb2api-status .sb2api-status__text {
   flex-basis: 100%;
   width: min(265px, calc(100vw - 36px));
@@ -131,12 +182,96 @@
   line-height: 1.75;
 }
 
+.sb2api-selection-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: min(300px, calc(100vw - 68px));
+  padding: 2px 0;
+}
+.sb2api-selection-loading__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 500;
+}
+.sb2api-selection-loading__label::before {
+  content: "";
+  flex: none;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--teal-soft);
+  border-top-color: var(--teal);
+  animation: sb2api-spin .75s linear infinite;
+}
+.sb2api-skeleton-line {
+  display: block;
+  height: 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #7f8c9424 25%, #7f8c9440 37%, #7f8c9424 63%);
+  background-size: 400% 100%;
+  animation: sb2api-shimmer 1.3s ease infinite;
+}
+.sb2api-skeleton-line.is-short { width: 62%; }
+@keyframes sb2api-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+.sb2api-translation-enter {
+  animation: sb2api-translation-enter .24s ease-out;
+}
+@keyframes sb2api-translation-enter {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes sb2api-active-pulse {
+  0%, 100% { outline-color: #18a89140; }
+  50% { outline-color: #18a891e6; }
+}
+[data-sb2api-active] {
+  outline: 2px solid #18a89140 !important;
+  outline-offset: 4px !important;
+  animation: sb2api-active-pulse 1.5s ease-in-out infinite !important;
+}
+
 @media (prefers-color-scheme: dark) {
   .sb2api-status, .sb2api-selection-translation {
     --paper: #182e3b;
     --ink: #f0f4ee;
     --teal: #9ae8d8;
+    --teal-soft: #9ae8d838;
     --wash: #204840;
     --line: #d5ebe72e;
+  }
+  .sb2api-skeleton-line {
+    background: linear-gradient(90deg, #d5ebe71c 25%, #d5ebe738 37%, #d5ebe71c 63%);
+    background-size: 400% 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb2api-status .sb2api-summary[data-tone="busy"]::before,
+  .sb2api-selection-loading__label::before,
+  .sb2api-skeleton-line,
+  .sb2api-translation-enter,
+  [data-sb2api-active] {
+    animation: none !important;
+  }
+  .sb2api-progress span,
+  .sb2api-progress[data-mode="determinate"] span::after {
+    animation: none !important;
+  }
+  .sb2api-progress[data-mode="indeterminate"] span {
+    width: 100%;
+    transform: none;
+  }
+  [data-sb2api-active] {
+    outline-color: #18a8918c !important;
   }
 }

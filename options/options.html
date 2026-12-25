@@ -52,7 +52,7 @@
         <p id="model-test-status" class="hint" role="status"></p>
         <details>
           <summary>权限和网页内容</summary>
-          <p class="hint">storage 在本机保存配置、同意和会话密钥。activeTab 用于操作当前标签页，scripting 在页面缺少翻译脚本时补充脚本与样式。host_permissions 的 &lt;all_urls&gt; 允许访问自选模型和各站点，在网页加载时注册脚本，以便响应快捷键、提取正文、插入译文及按需跟随滚动。浏览器受保护页面可能禁止访问，网页脚本可能读取译文。</p>
+          <p class="hint">storage 在本机保存配置、同意和加密密钥，加密密钥不会交给网页。activeTab 用于操作当前标签页，scripting 在页面缺少翻译脚本时补充脚本与样式。host_permissions 的 &lt;all_urls&gt; 允许访问自选模型和各站点，在网页加载时注册脚本，以便响应快捷键、提取正文、插入译文及按需跟随滚动。浏览器受保护页面可能禁止访问，网页脚本可能读取译文。</p>
         </details>
         <details>
           <summary>接口格式</summary>
@@ -87,8 +87,8 @@
         <h2>滚动翻译</h2>
         <label class="checkbox"><input name="autoTranslateOnScroll" type="checkbox"> 滚动时自动翻译</label>
         <label>视口上下各预加载几屏（0–3）<input name="preloadViewports" type="number" min="0" max="3" step="1" required></label>
-        <p class="hint">默认关闭。开启并保存后，普通网页会优先翻译当前屏幕内已渲染的正文，默认上下各预加载 1 屏，填 0 只翻译当前屏。浏览器内置页和未加载的内容无法翻译。</p>
-        <p class="hint">需先同意发送并保存有效的模型和密钥。启用后，打开网页、滚动或加载新内容会自动发送相应正文，可能产生费用。可在网页右上角暂停当前页，或在这里关闭并保存。</p>
+        <p class="hint">整页翻译默认按需进行：只发送当前视口及上下预加载范围内已渲染的正文，滚动时继续翻译新进入范围的段落，填 0 只翻译当前屏。未滚动到的内容不会提前发送给模型；该范围同时用于滚动自动翻译。</p>
+        <p class="hint">「滚动时自动翻译」默认关闭。开启并保存后，无需点击，打开普通网页就会自动按需翻译可见正文并随滚动继续。需先同意发送并保存有效的模型和密钥，启用后可能产生费用；可在网页右上角暂停当前页，或在这里关闭并保存。浏览器内置页和未加载的内容无法翻译。</p>
       </section>
 
       <section id="extraction">
