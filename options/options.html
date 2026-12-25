@@ -23,6 +23,7 @@
     <nav aria-label="设置分组">
       <a href="#connection" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M10 6l2-2a5.7 5.7 0 0 1 8 8l-3 3M14 18l-2 2a5.7 5.7 0 0 1-8-8l3-3"/></svg>模型连接</a>
       <a href="#translation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M9 2v3m4 0c-1 5-5 10-10 12m2-9c.6 2 3 5 6 7m1 6 5-12 5 12m-8-4h6"/></svg>翻译要求</a>
+      <a href="#quick-translate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v12H9l-4 4zM8 8h8M8 12h5"/></svg>划词翻译</a>
       <a href="#scroll"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/></svg>滚动翻译</a>
       <a href="#extraction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v2l-7 8v5l-4 2v-7L3 6z"/></svg>网页提取</a>
       <a href="#keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M9 15h6"/></svg>快捷键</a>
@@ -81,6 +82,25 @@
         <label>术语表（可选，每行一条“源词=目标词”）
           <textarea name="glossary" rows="4" placeholder="OpenAI=OpenAI&#10;browser extension=浏览器扩展"></textarea>
         </label>
+      </section>
+
+      <section id="quick-translate">
+        <h2>划词翻译</h2>
+        <label class="checkbox"><input name="quickTranslateEnabled" type="checkbox"> 框选文字后显示浮动翻译按钮</label>
+        <label>浮动按钮翻译目标语言
+          <input name="quickTranslateLanguage" list="quick-language-options" maxlength="40" placeholder="中文">
+        </label>
+        <datalist id="quick-language-options">
+          <option value="中文"></option>
+          <option value="English"></option>
+          <option value="日本語"></option>
+          <option value="한국어"></option>
+          <option value="Français"></option>
+          <option value="Deutsch"></option>
+          <option value="Español"></option>
+        </datalist>
+        <p class="hint">在网页中框选文字后，选区旁会出现一个小按钮，例如「译成中文」。点击后以独立弹窗显示译文，不会触发整页按需翻译或原有的选中文字双语翻译，两套入口互不冲突。</p>
+        <p class="hint">此处单独设置目标语言，不影响「翻译要求」中的整页目标语言。请求仍使用上方配置的服务地址、模型、发送同意和 API Key。</p>
       </section>
 
       <section id="scroll">

@@ -5,7 +5,7 @@ const status = document.querySelector('#status');
 const shortcutHint = document.querySelector('#shortcut-hint');
 const shortcutKeys = ['translatePage', 'toggleDisplayMode'];
 const modifierKeys = ['CONTROL', 'META', 'ALT', 'SHIFT'];
-const textFields = ['baseUrl', 'model', 'sourceLanguage', 'targetLanguage', 'systemPrompt', 'translationStyle', 'glossary', 'excludeSelectors'];
+const textFields = ['baseUrl', 'model', 'sourceLanguage', 'targetLanguage', 'quickTranslateLanguage', 'systemPrompt', 'translationStyle', 'glossary', 'excludeSelectors'];
 const modelStatus = document.querySelector('#model-test-status');
 const modelList = document.querySelector('#model-list');
 const modelButtons = [...document.querySelectorAll('.model-actions button')];
@@ -74,6 +74,7 @@ async function loadSettings() {
   confirmedSource = '';
   consentCheckbox.checked = !!source && settings.consentGiven === true && settings.consentBaseUrl === source;
   form.elements.preserveFormatting.checked = settings.preserveFormatting !== false;
+  form.elements.quickTranslateEnabled.checked = settings.quickTranslateEnabled !== false;
   form.elements.autoTranslateOnScroll.checked = settings.autoTranslateOnScroll === true;
   form.elements.preloadViewports.value = normalizePreload(settings.preloadViewports);
   form.elements.forceShortcutCapture.checked = settings.forceShortcutCapture === true;
@@ -260,6 +261,8 @@ function readFormValues() {
     systemPrompt: form.elements.systemPrompt.value.trim() || DEFAULT_SYSTEM_PROMPT,
     translationStyle: form.elements.translationStyle.value,
     preserveFormatting: form.elements.preserveFormatting.checked,
+    quickTranslateEnabled: form.elements.quickTranslateEnabled.checked,
+    quickTranslateLanguage: form.elements.quickTranslateLanguage.value.trim(),
     autoTranslateOnScroll: form.elements.autoTranslateOnScroll.checked,
     preloadViewports: normalizePreload(form.elements.preloadViewports.valueAsNumber),
     skipShortParagraphs: normalizeShortParagraphs(form.elements.skipShortParagraphs.value),
@@ -311,6 +314,8 @@ async function runModelAction(type, connectionOnly = false) {
 
 function validateSettings(values) {
   if (!values.targetLanguage) throw new Error('请填写目标语言');
+  if (values.quickTranslateEnabled && !values.quickTranslateLanguage) throw new Error('请填写划词翻译目标语言');
+  if (values.quickTranslateLanguage.length > 40) throw new Error('划词翻译目标语言不能超过 40 个字符');
   apiAddress(values.baseUrl);
   if (!['faithful', 'natural', 'concise'].includes(values.translationStyle)) throw new Error('翻译风格无效');
   shortcutKeys.forEach(key => {

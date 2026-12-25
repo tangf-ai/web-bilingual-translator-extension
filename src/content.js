@@ -10,14 +10,18 @@
     'script', 'style', 'noscript', 'template', 'input', 'textarea', 'select', 'option', 'button',
     'form', 'nav', 'footer', 'aside', 'pre', 'code', '[hidden]', '[inert]', '[aria-hidden="true"]',
     '[role="button"]', '[role="textbox"]', '[contenteditable]:not([contenteditable="false"])',
-    '[translate="no"]', '.sb2api-status', '.sb2api-translation', '.sb2api-selection-translation'
+    '[translate="no"]', '.sb2api-status', '.sb2api-translation', '.sb2api-selection-translation',
+    '.sb2api-quick-trigger', '.sb2api-quick-overlay'
   ].join(',');
+  const QUICK_TEXT_EXCLUDED = '.sb2api-status, .sb2api-selection-translation, .sb2api-translation, .sb2api-quick-trigger, .sb2api-quick-overlay';
   const settings = {
     autoTranslateOnScroll: false,
     preloadViewports: 1,
     skipShortParagraphs: 10,
     excludeSelectors: '',
     preserveFormatting: true,
+    quickTranslateEnabled: true,
+    quickTranslateLanguage: '中文',
     forceShortcutCapture: false,
     shortcuts: {
       translatePage: { primary: false, alt: false, shift: false, key: '' },
@@ -56,6 +60,34 @@
   selectionBox.setAttribute('role', 'region');
   selectionBox.setAttribute('aria-label', '选区译文');
   const toolbar = createToolbar();
+  const quickButton = document.createElement('button');
+  quickButton.type = 'button';
+  quickButton.className = 'sb2api-quick-trigger';
+  quickButton.hidden = true;
+  quickButton.setAttribute('aria-label', '划词翻译');
+  const quickUi = createQuickUi();
+  const quick = {
+    text: '',
+    lastText: '',
+    lastLanguage: '',
+    lastTranslation: '',
+    requestId: 0,
+    previousFocus: null
+  };
+  quickButton.addEventListener('mousedown', event => event.preventDefault());
+  quickButton.addEventListener('click', event => {
+    if (!event.isTrusted) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const text = quick.text;
+    if (!text) return;
+    hideQuickButton();
+    openQuickPopup(text);
+  });
+  document.addEventListener('mousedown', handleQuickMouseDown, true);
+  document.addEventListener('mouseup', handleQuickMouseUp, true);
+  window.addEventListener('scroll', hideQuickButton, { passive: true, capture: true });
+  window.addEventListener('resize', hideQuickButton);
 
   const documentReady = document.readyState === 'loading'
     ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
@@ -194,6 +226,8 @@
   }
 
   function start(mode) {
+    hideQuickButton();
+    closeQuickPopup();
     if (manual.lazy) {
       if (mode !== 'page') throw new Error('请先关闭当前整页翻译');
       if (manual.failed.length) throw new Error('请先重试失败批次或关闭当前整页翻译');
@@ -572,6 +606,8 @@
 
   function closeReading() {
     state.dismissed += 1;
+    hideQuickButton();
+    closeQuickPopup();
     const wasLazy = manual.lazy;
     manual.lazy = false;
     manual.queue = [];
@@ -634,10 +670,19 @@
     settings.skipShortParagraphs = normalizeShortParagraphs(value?.skipShortParagraphs);
     settings.excludeSelectors = String(value?.excludeSelectors || '');
     settings.preserveFormatting = value?.preserveFormatting !== false;
+    settings.quickTranslateEnabled = value?.quickTranslateEnabled !== false;
+    settings.quickTranslateLanguage = String(value?.quickTranslateLanguage || '').trim().slice(0, 40);
     settings.forceShortcutCapture = value?.forceShortcutCapture === true;
     settings.shortcuts = normalizeShortcuts(value?.shortcuts);
     selector = excludedSelector();
     contentSettingsReady = true;
+    if (!settings.quickTranslateEnabled || !quickLanguage()) {
+      hideQuickButton();
+      closeQuickPopup();
+    } else {
+      updateQuickButtonLabel();
+      if (quickPopupOpen() && quick.lastLanguage !== quickLanguage()) closeQuickPopup();
+    }
     if (!wasEnabled && !settings.autoTranslateOnScroll && !manual.lazy) return;
     stopWatching();
     if (!settings.autoTranslateOnScroll) {
@@ -714,7 +759,8 @@
   function handleMutations(records) {
     let changed = false;
     for (const record of records) {
-      if (statusBox.contains(record.target) || selectionBox.contains(record.target)) continue;
+      if (statusBox.contains(record.target) || selectionBox.contains(record.target) ||
+          quickButton.contains(record.target) || quickUi.overlay.contains(record.target)) continue;
       changed = true;
       if (record.type === 'attributes') continue;
       const target = record.target instanceof Element ? record.target : record.target.parentElement;
@@ -800,9 +846,377 @@
     void processQueue();
   }
 
+  function createQuickUi() {
+    const overlay = document.createElement('div');
+    overlay.className = 'sb2api-quick-overlay';
+    overlay.hidden = true;
+    const dialog = document.createElement('div');
+    dialog.className = 'sb2api-quick-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'sb2api-quick-title');
+    const head = document.createElement('div');
+    head.className = 'sb2api-quick-head';
+    const title = document.createElement('div');
+    title.className = 'sb2api-quick-title';
+    title.id = 'sb2api-quick-title';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'sb2api-quick-close';
+    close.setAttribute('aria-label', '关闭划词翻译');
+    close.textContent = '×';
+    head.append(title, close);
+    const sourceWrap = document.createElement('div');
+    sourceWrap.className = 'sb2api-quick-source-wrap';
+    const sourceLabel = document.createElement('span');
+    sourceLabel.className = 'sb2api-quick-label';
+    sourceLabel.textContent = '原文';
+    const source = document.createElement('div');
+    source.className = 'sb2api-quick-source';
+    sourceWrap.append(sourceLabel, source);
+    const output = document.createElement('div');
+    output.className = 'sb2api-quick-output';
+    const outputLabel = document.createElement('span');
+    outputLabel.className = 'sb2api-quick-label';
+    outputLabel.textContent = '译文';
+    const body = document.createElement('div');
+    body.className = 'sb2api-quick-body';
+    const loading = document.createElement('div');
+    loading.className = 'sb2api-quick-loading';
+    loading.setAttribute('role', 'status');
+    const loadingHead = document.createElement('div');
+    loadingHead.className = 'sb2api-quick-loading-head';
+    const spinner = document.createElement('span');
+    spinner.className = 'sb2api-quick-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    const loadingText = document.createElement('span');
+    loadingText.textContent = '正在翻译…';
+    loadingHead.append(spinner, loadingText);
+    loading.append(loadingHead);
+    for (const short of [false, true, false]) {
+      const line = document.createElement('span');
+      line.className = short ? 'sb2api-skeleton-line is-short' : 'sb2api-skeleton-line';
+      line.setAttribute('aria-hidden', 'true');
+      loading.append(line);
+    }
+    const translation = document.createElement('div');
+    translation.className = 'sb2api-quick-translation';
+    translation.hidden = true;
+    const error = document.createElement('div');
+    error.className = 'sb2api-quick-error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    body.append(loading, translation, error);
+    output.append(outputLabel, body);
+    const actions = document.createElement('div');
+    actions.className = 'sb2api-quick-actions';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'sb2api-quick-retry';
+    retry.textContent = '重试';
+    retry.hidden = true;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'sb2api-quick-copy';
+    copy.textContent = '复制译文';
+    copy.hidden = true;
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'sb2api-quick-done';
+    done.textContent = '关闭';
+    actions.append(retry, copy, done);
+    dialog.append(head, sourceWrap, output, actions);
+    overlay.append(dialog);
+    overlay.addEventListener('click', event => {
+      if (event.isTrusted && event.target === overlay) closeQuickPopup();
+    });
+    close.addEventListener('click', event => {
+      if (event.isTrusted) closeQuickPopup();
+    });
+    done.addEventListener('click', event => {
+      if (event.isTrusted) closeQuickPopup();
+    });
+    retry.addEventListener('click', event => {
+      if (event.isTrusted) retryQuickTranslation();
+    });
+    copy.addEventListener('click', event => {
+      if (event.isTrusted) void copyQuickTranslation(copy);
+    });
+    return { overlay, dialog, title, source, loading, translation, error, retry, copy, done, close };
+  }
+
+  function quickLanguage() {
+    return String(settings.quickTranslateLanguage || '').trim();
+  }
+
+  function updateQuickButtonLabel() {
+    const language = quickLanguage();
+    quickButton.textContent = language ? `译成${language}` : '划词翻译';
+    quickButton.title = language ? `框选文字翻译成${language}` : '划词翻译';
+    quickButton.setAttribute('aria-label', quickButton.title);
+  }
+
+  function hideQuickButton() {
+    quickButton.hidden = true;
+    quickButton.style.visibility = '';
+    quick.text = '';
+  }
+
+  function handleQuickMouseDown(event) {
+    const target = event.target;
+    if (target instanceof Node && (quickButton.contains(target) || quickUi.overlay.contains(target))) return;
+    hideQuickButton();
+  }
+
+  function handleQuickMouseUp(event) {
+    if (!event.isTrusted) return;
+    const target = event.target;
+    if (target instanceof Node && (quickButton.contains(target) || quickUi.overlay.contains(target))) return;
+    if (target instanceof Node && (statusBox.contains(target) || selectionBox.contains(target))) {
+      hideQuickButton();
+      return;
+    }
+    if (quickPopupOpen()) return;
+    if (event.button !== 0) {
+      hideQuickButton();
+      return;
+    }
+    setTimeout(maybeShowQuickButton, 0);
+  }
+
+  function maybeShowQuickButton() {
+    if (!contentSettingsReady || !chrome.runtime?.id || !settings.quickTranslateEnabled) {
+      hideQuickButton();
+      return;
+    }
+    const language = quickLanguage();
+    if (!language) {
+      hideQuickButton();
+      return;
+    }
+    const selection = window.getSelection();
+    if (!selection || !selection.rangeCount || selection.isCollapsed) {
+      hideQuickButton();
+      return;
+    }
+    const range = selection.getRangeAt(0).cloneRange();
+    if (range.collapsed) {
+      hideQuickButton();
+      return;
+    }
+    const common = range.commonAncestorContainer;
+    const root = common.nodeType === Node.TEXT_NODE ? common.parentElement : common;
+    if (!(root instanceof Element) || root.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .sb2api-status, .sb2api-selection-translation, .sb2api-quick-trigger, .sb2api-quick-overlay')) {
+      hideQuickButton();
+      return;
+    }
+    const text = readQuickSelection(range);
+    if (!text || text.length > 5000) {
+      hideQuickButton();
+      return;
+    }
+    const rect = quickSelectionRect(range);
+    if (!rect) {
+      hideQuickButton();
+      return;
+    }
+    quick.text = text;
+    positionQuickButton(rect);
+  }
+
+  function readQuickSelection(range) {
+    const common = range.commonAncestorContainer;
+    const root = common.nodeType === Node.TEXT_NODE ? common.parentElement : common;
+    if (!root) return '';
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const pieces = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const parent = node.parentElement;
+      if (!parent || !range.intersectsNode(node) || parent.closest(QUICK_TEXT_EXCLUDED)) continue;
+      const from = node === range.startContainer ? range.startOffset : 0;
+      const to = node === range.endContainer ? range.endOffset : node.length;
+      if (to > from) pieces.push(node.data.slice(from, to));
+    }
+    return pieces.join('').replace(/[ \t\f\v]+/g, ' ').replace(/\n[ \t]+/g, '\n').trim();
+  }
+
+  function quickSelectionRect(range) {
+    const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+    const rect = rects[rects.length - 1] || range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) return null;
+    return rect;
+  }
+
+  function positionQuickButton(rect) {
+    if (!document.body) {
+      hideQuickButton();
+      return;
+    }
+    updateQuickButtonLabel();
+    if (!quickButton.isConnected) document.body.append(quickButton);
+    quickButton.hidden = false;
+    quickButton.style.visibility = 'hidden';
+    quickButton.style.left = '0px';
+    quickButton.style.top = '0px';
+    const width = quickButton.offsetWidth;
+    const height = quickButton.offsetHeight;
+    const left = Math.min(Math.max(8, rect.right + 6), Math.max(8, innerWidth - width - 8));
+    const top = Math.min(Math.max(8, rect.bottom + 6), Math.max(8, innerHeight - height - 8));
+    quickButton.style.left = `${left}px`;
+    quickButton.style.top = `${top}px`;
+    quickButton.style.visibility = '';
+  }
+
+  function quickPopupOpen() {
+    return quickUi.overlay.isConnected && !quickUi.overlay.hidden;
+  }
+
+  function openQuickPopup(text) {
+    const language = quickLanguage();
+    if (!settings.quickTranslateEnabled || !language || !text || !document.body) return;
+    quick.requestId += 1;
+    const requestId = quick.requestId;
+    quick.lastText = text;
+    quick.lastLanguage = language;
+    quick.lastTranslation = '';
+    quick.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    quickUi.title.textContent = `划词翻译 · 译成${language}`;
+    quickUi.source.textContent = text;
+    quickUi.copy.textContent = '复制译文';
+    showQuickLoading();
+    quickUi.overlay.hidden = false;
+    document.body.append(quickUi.overlay);
+    quickUi.close.focus({ preventScroll: true });
+    void requestQuickTranslation(requestId);
+  }
+
+  function showQuickLoading() {
+    quickUi.loading.hidden = false;
+    quickUi.translation.hidden = true;
+    quickUi.translation.textContent = '';
+    quickUi.error.hidden = true;
+    quickUi.error.textContent = '';
+    quickUi.retry.hidden = true;
+    quickUi.copy.hidden = true;
+    quickUi.dialog.dataset.state = 'loading';
+    quickUi.dialog.setAttribute('aria-busy', 'true');
+  }
+
+  function showQuickTranslation(translation) {
+    quick.lastTranslation = translation;
+    quickUi.loading.hidden = true;
+    quickUi.error.hidden = true;
+    quickUi.error.textContent = '';
+    quickUi.translation.textContent = translation;
+    quickUi.translation.hidden = false;
+    quickUi.retry.hidden = true;
+    quickUi.copy.hidden = false;
+    quickUi.copy.textContent = '复制译文';
+    quickUi.dialog.dataset.state = 'done';
+    quickUi.dialog.setAttribute('aria-busy', 'false');
+  }
+
+  function showQuickError(message) {
+    quick.lastTranslation = '';
+    quickUi.loading.hidden = true;
+    quickUi.translation.hidden = true;
+    quickUi.translation.textContent = '';
+    quickUi.error.textContent = message;
+    quickUi.error.hidden = false;
+    quickUi.copy.hidden = true;
+    quickUi.retry.hidden = false;
+    quickUi.dialog.dataset.state = 'error';
+    quickUi.dialog.setAttribute('aria-busy', 'false');
+  }
+
+  async function requestQuickTranslation(requestId) {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'QUICK_TRANSLATE', text: quick.lastText });
+      if (requestId !== quick.requestId || !quickPopupOpen()) return;
+      if (!response?.ok) throw new Error(response?.error || '翻译请求失败，请重试');
+      const translation = typeof response.translation === 'string' ? response.translation.trim() : '';
+      if (!translation) throw new Error('模型没有返回有效译文');
+      showQuickTranslation(translation);
+    } catch (error) {
+      if (requestId !== quick.requestId || !quickPopupOpen()) return;
+      showQuickError(error?.message || '翻译失败，请重试');
+    }
+  }
+
+  function retryQuickTranslation() {
+    if (!quickPopupOpen() || !quick.lastText) return;
+    quick.requestId += 1;
+    const requestId = quick.requestId;
+    quick.lastTranslation = '';
+    showQuickLoading();
+    void requestQuickTranslation(requestId);
+  }
+
+  function closeQuickPopup() {
+    if (!quickUi.overlay.isConnected && quickUi.overlay.hidden) return;
+    quick.requestId += 1;
+    quick.lastText = '';
+    quick.lastTranslation = '';
+    quickUi.overlay.hidden = true;
+    quickUi.overlay.remove();
+    quickUi.source.textContent = '';
+    quickUi.translation.textContent = '';
+    quickUi.error.textContent = '';
+    quickUi.loading.hidden = false;
+    quickUi.translation.hidden = true;
+    quickUi.error.hidden = true;
+    quickUi.retry.hidden = true;
+    quickUi.copy.hidden = true;
+    quickUi.copy.textContent = '复制译文';
+    quickUi.dialog.removeAttribute('aria-busy');
+    delete quickUi.dialog.dataset.state;
+    const previousFocus = quick.previousFocus;
+    quick.previousFocus = null;
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected && previousFocus !== document.body) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+
+  async function copyQuickTranslation(button) {
+    const text = quick.lastTranslation;
+    if (!text) return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+    if (!copied) {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.append(area);
+        area.select();
+        copied = document.execCommand('copy');
+        area.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    button.textContent = copied ? '已复制' : '复制失败';
+    setTimeout(() => {
+      if (button.isConnected) button.textContent = '复制译文';
+    }, 1500);
+  }
+
   function handlePageShortcut(event) {
     if (!chrome.runtime?.id) {
       document.removeEventListener('keydown', handlePageShortcut, true);
+      return;
+    }
+    if (quickPopupOpen()) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeQuickPopup();
+      }
       return;
     }
     const current = { primary: event.ctrlKey || event.metaKey, alt: event.altKey, shift: event.shiftKey, key: normalizeKey(event.key) };

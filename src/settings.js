@@ -13,6 +13,8 @@ export const defaults = {
   model: '',
   sourceLanguage: 'auto',
   targetLanguage: '中文',
+  quickTranslateEnabled: true,
+  quickTranslateLanguage: '中文',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   translationStyle: 'faithful',
   preserveFormatting: true,

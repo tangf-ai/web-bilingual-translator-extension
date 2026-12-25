@@ -10,6 +10,8 @@ const contentDefaults = {
   skipShortParagraphs: defaults.skipShortParagraphs,
   excludeSelectors: defaults.excludeSelectors,
   preserveFormatting: defaults.preserveFormatting,
+  quickTranslateEnabled: defaults.quickTranslateEnabled,
+  quickTranslateLanguage: defaults.quickTranslateLanguage,
   forceShortcutCapture: defaults.forceShortcutCapture,
   shortcuts: defaults.shortcuts
 };
@@ -126,6 +128,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (type === 'TRANSLATE_BATCH' && sender.tab) {
     operation = translateBatch(message.segments, message.automatic)
       .then(translations => translations ? { translations } : { cancelled: true });
+  } else if (type === 'QUICK_TRANSLATE' && sender.tab) {
+    operation = quickTranslate(message.text)
+      .then(translation => ({ translation }));
   } else if (sender.url?.split('#')[0] === optionsUrl && sender.id === chrome.runtime.id) {
     if (type === 'GET_SETTINGS') operation = readSettings();
     if (['SAVE_SETTINGS', 'REVOKE_CONSENT', 'RESET_SETTINGS'].includes(type)) {
@@ -214,6 +219,31 @@ async function translateBatch(segments, automatic) {
   if (Array.isArray(content)) content = content.map(part => part?.text || '').join('');
   if (typeof content !== 'string') throw new Error('自定义大模型 响应缺少 choices[0].message.content');
   return parseTranslations(content, segments.length);
+}
+
+async function quickTranslate(text) {
+  if (typeof text !== 'string' || !text.trim() || text.length > 5000) {
+    throw new Error('划词翻译支持 1 至 5000 个字符');
+  }
+  const settings = await chrome.storage.local.get(defaults);
+  if (settings.quickTranslateEnabled === false) throw new Error('划词翻译已在设置中关闭');
+  if (!hasConsent(settings)) throw new Error('请在设置页勾选发送同意并保存');
+  if (!settings.model) throw new Error('请在设置页填写模型名并保存');
+  const targetLanguage = String(settings.quickTranslateLanguage || '').trim() ||
+    settings.targetLanguage || defaults.targetLanguage;
+  const address = apiAddress(settings.baseUrl);
+  const payload = await fetchModelJson(address, {
+    model: settings.model,
+    stream: false,
+    messages: [
+      { role: 'system', content: buildSystemPrompt({ ...settings, targetLanguage }) },
+      { role: 'user', content: JSON.stringify([text.trim()]) }
+    ]
+  }, false, 28000);
+  let content = payload?.choices?.[0]?.message?.content;
+  if (Array.isArray(content)) content = content.map(part => part?.text || '').join('');
+  if (typeof content !== 'string') throw new Error('自定义大模型 响应缺少 choices[0].message.content');
+  return parseTranslations(content, 1)[0];
 }
 
 async function runModelTest(message) {
